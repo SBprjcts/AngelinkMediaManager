@@ -32,7 +32,7 @@ export const POST = handler(async (req: NextRequest) => {
     const j = JSON.parse(textOf(out));
     return NextResponse.json({ description: String(j.description || "").slice(0, 400), tags: Array.isArray(j.tags) ? j.tags.slice(0, 8) : [] });
   } catch (e) {
-    if (e instanceof GeminiError) return NextResponse.json({ error: e.message }, { status: e.status === 429 ? 429 : 502 });
+    if (e instanceof GeminiError) return NextResponse.json({ error: e.message }, { status: e.status === 429 || e.status === 503 ? 429 : 502 });
     throw e;
   }
 });

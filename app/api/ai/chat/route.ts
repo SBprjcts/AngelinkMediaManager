@@ -283,7 +283,7 @@ export const POST = handler(async (req: NextRequest) => {
     contents.push({ role: "user", parts: responses });
     return Response.json({ done: false, steps, created, updated, edits, state: { contents, step: step + 1 } });
   } catch (e) {
-    if (e instanceof GeminiError) return Response.json({ error: e.message }, { status: e.status === 429 ? 429 : 502 });
+    if (e instanceof GeminiError) return Response.json({ error: e.message }, { status: e.status === 429 || e.status === 503 ? e.status : 502 });
     throw e;
   }
 });

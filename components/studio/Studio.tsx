@@ -108,6 +108,7 @@ export default function Studio() {
       setProgress((p) => p && { ...p, steps: ["Reading the Drive"] });
       for (let round = 0; round < 16; round++) {
         let j: any = null;
+        let ok = false;
         for (let attempt = 0; attempt < 5; attempt++) {
           const r = await fetch("/api/ai/chat", {
             method: "POST",
@@ -117,16 +118,17 @@ export default function Studio() {
           if (r.status === 401) { window.location.href = "/login"; return; }
           const text = await r.text();
           try { j = JSON.parse(text); } catch { j = null; }
-          if (r.ok && j) break;
-          if (r.status === 429) {
-            setProgress((p) => p && { ...p, steps: [...p.steps, "Waiting for Gemini's free limit (about 30s)"] });
-            await new Promise((res) => setTimeout(res, 30000));
+          if (r.ok && j) { ok = true; break; }
+          if (r.status === 429 || r.status === 503) {
+            const wait = r.status === 503 ? 15 : 30;
+            setProgress((p) => p && { ...p, steps: [...p.steps.filter((s) => !s.startsWith("Waiting for Gemini")), r.status === 503 ? `Waiting for Gemini, it's busy (retrying in ${wait}s)` : `Waiting for Gemini's free limit (about ${wait}s)`] });
+            await new Promise((res) => setTimeout(res, wait * 1000));
             continue;
           }
           if (r.status === 504 || (!j && attempt < 1)) { await new Promise((res) => setTimeout(res, 2000)); continue; }
           throw new Error(j?.error || (r.status === 504 ? "A step took too long. Try again, or ask for fewer videos at once." : `The AI didn't answer (error ${r.status}). Try again.`));
         }
-        if (!j) throw new Error("The AI didn't answer. Try again.");
+        if (!ok) throw new Error(j?.error ? `${j.error} Try again in a few minutes.` : "The AI didn't answer. Try again.");
         current = j.edits;
         setEdits(j.edits);
         if (j.done) {
