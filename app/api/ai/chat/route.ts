@@ -21,7 +21,7 @@ const TOOLS: FunctionDecl[] = [
       properties: {
         query: { type: "string", description: "Words to match against names, folders, descriptions and tags. Empty for everything." },
         kind: { type: "string", enum: ["video", "photo", "audio", "doc", "any"] },
-        folder: { type: "string", description: "Only files whose folder path contains this text, e.g. 'Raw Videos' or 'TikTok'." },
+        folder: { type: "string", description: "Only files whose folder path contains this text, e.g. 'Raw' for usable footage, or 'TikTok' for finished references." },
         limit: { type: "integer", description: "Max results (default 20)." },
       },
     },
@@ -133,6 +133,8 @@ How the Drive works (it can change, so read the folder paths below rather than a
 
 How you work:
 - Always use real file ids from the catalogue or search_media. Never invent ids.
+- Clips (videos and photos placed in an edit) come ONLY from the raw footage folder (the folder with "Raw" in its name). Every other folder is for reference (style, voice, what's already posted) or is where finished content is saved: study it, never cut from it.
+- Text: never let two text layers be on screen at the same time in the same place. Prefer one text at a time (hook, then each beat, then the call to action, each replacing the last). If two must show together, put them in different zones (e.g. y 0.2 and y 0.7). Keep each text short (max ~8 words).
 - Use look_at to find the best moments (with timestamps) before cutting raw footage when descriptions aren't enough; use analyze_style on finished or reference videos before matching a style; read the captions docs to match the voice.
 - Build videos with create_edit (one call per video). When asked for several, vary hooks, clip order, text and pacing. Typical Reels/TikToks: 7-20 s, first text hook within 0.5 s, cuts every 1-3 s, 9:16. Keep text inside the safe area (y 0.12-0.8).
 - Change videos with update_edit. The user may also have tweaked edits by hand; the current versions are below. Keep their manual changes unless asked otherwise.
@@ -226,8 +228,14 @@ export const POST = handler(async (req: NextRequest) => {
     cat = (await readCatalogue()).cat;
   }
   const folders = cat.folders || [];
-  const known = Object.fromEntries(Object.values(cat.items).map((i) => [i.id, { kind: i.kind, durationSec: i.durationSec, name: i.name }]));
-  const edits: EditPlan[] = (body.edits || []).map((e) => normalizePlan(e as never, known));
+  // Clips may only come from raw footage folders (e.g. "Raw Videos"); other folders are references or finished content.
+  const isRaw = (i: CatalogueItem) => /(^|\/)[^/]*raw[^/]*($|\/)/i.test(i.path);
+  const hasRaw = Object.values(cat.items).some(isRaw);
+  const usable = (i: CatalogueItem) => i.kind === "audio" || !hasRaw || isRaw(i);
+  const known = Object.fromEntries(Object.values(cat.items).filter(usable).map((i) => [i.id, { kind: i.kind, durationSec: i.durationSec, name: i.name }]));
+  const allKnown = Object.fromEntries(Object.values(cat.items).map((i) => [i.id, { kind: i.kind, durationSec: i.durationSec, name: i.name }]));
+  const notRaw = (ids: string[]) => ids.filter((id) => cat.items[id] && !known[id]).map((id) => cat.items[id].name);
+  const edits: EditPlan[] = (body.edits || []).map((e) => normalizePlan(e as never, allKnown));
   const contents: Content[] = body.state?.contents || body.messages.slice(-20).map((m) => ({ role: m.role === "user" ? "user" : "model", parts: [{ text: m.text }] }));
   const step = body.state?.step || 0;
   const today = new Date().toLocaleDateString("en-CA", { timeZone: "America/Toronto", weekday: "long", year: "numeric", month: "long", day: "numeric" });
@@ -262,8 +270,9 @@ export const POST = handler(async (req: NextRequest) => {
           const answer = await generate({ model: FAST_MODEL(), temperature: 0.3, contents: [{ role: "user", parts: [...parts, { text: ask }] }] });
           result = { answer: textOf(answer) };
         } else if (name === "create_edit") {
-          const plan = normalizePlan(args.plan || {}, known);
-          if (!plan.clips.length) throw new Error("The plan has no valid clips. Use real file ids of videos or photos.");
+          const asked = ((args.plan?.clips || []) as { fileId: string }[]).map((c) => c.fileId);
+          const plan = normalizePlan(args.plan || {}, known, { layout: true });
+          if (!plan.clips.length) throw new Error(notRaw(asked).length ? `Clips must come from the raw footage folder. These aren't raw: ${notRaw(asked).join(", ")}.` : "The plan has no valid clips. Use real file ids of raw videos or photos.");
           edits.push(plan);
           created.push(plan);
           result = { ok: true, id: plan.id, duration: Math.round(planDuration(plan) * 10) / 10 };
@@ -271,9 +280,13 @@ export const POST = handler(async (req: NextRequest) => {
           const i = edits.findIndex((e) => e.id === args.id);
           if (i < 0) throw new Error("No edit with that id");
           const merged = { ...edits[i], ...(args.changes || {}), id: edits[i].id, audio: { ...edits[i].audio, ...((args.changes || {}).audio || {}) } };
-          edits[i] = normalizePlan(merged as never, known);
+          const askedU = ((args.changes?.clips || []) as { fileId: string }[]).map((c) => c.fileId);
+          const keep = new Set(edits[i].clips.map((c) => c.fileId));
+          const knownU = { ...known, ...Object.fromEntries([...keep].filter((id) => allKnown[id]).map((id) => [id, allKnown[id]])) };
+          edits[i] = normalizePlan(merged as never, knownU, { layout: !!args.changes?.texts || !!args.changes?.clips });
           updated.push(edits[i]);
-          result = { ok: true, id: edits[i].id, duration: Math.round(planDuration(edits[i]) * 10) / 10 };
+          const skipped = notRaw(askedU.filter((id) => !keep.has(id)));
+          result = { ok: true, id: edits[i].id, duration: Math.round(planDuration(edits[i]) * 10) / 10, ...(skipped.length ? { note: `Skipped non-raw clips: ${skipped.join(", ")}` } : {}) };
         } else result = { error: "Unknown tool" };
       } catch (e) {
         result = { error: (e as Error).message };

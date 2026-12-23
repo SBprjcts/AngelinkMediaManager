@@ -295,13 +295,13 @@ function MediaPicker({ kind, onPick, onClose }: { kind: "media" | "audio"; onPic
   const [files, setFiles] = useState<DriveFile[] | null>(null);
   const [q, setQ] = useState("");
   useEffect(() => {
-    fetch(`/api/drive/search?view=${kind}`).then((r) => r.json()).then((j) => setFiles(j.files || [])).catch(() => setFiles([]));
+    fetch(`/api/drive/search?view=${kind}${kind === "media" ? "&raw=1" : ""}`).then((r) => r.json()).then((j) => setFiles(j.files || [])).catch(() => setFiles([]));
   }, [kind]);
   const shown = (files || []).filter((f) => f.name.toLowerCase().includes(q.toLowerCase()));
   return (
     <div className="dialog-back" onClick={onClose}>
       <div className="dialog picker" role="dialog" aria-modal="true" aria-label="Choose from the Drive" onClick={(e) => e.stopPropagation()}>
-        <h2>{kind === "audio" ? "Choose music" : "Add a clip or photo"}</h2>
+        <h2>{kind === "audio" ? "Choose music" : "Add a clip from Raw Videos"}</h2>
         <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search" aria-label="Search" />
         <div className="picker-list">
           {!files && <p className="hint">Loading…</p>}

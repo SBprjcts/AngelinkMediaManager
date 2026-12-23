@@ -6,7 +6,21 @@ import { FOLDER, listAll, type DriveFile } from "@/lib/drive";
 export const GET = handler(async (req: NextRequest) => {
   const view = req.nextUrl.searchParams.get("view") || "recent"; // recent | videos | photos | audio | media | docs | search
   const text = (req.nextUrl.searchParams.get("q") || "").toLowerCase().trim();
-  const all = (await listAll()).filter((f) => f.mimeType !== FOLDER || view === "search");
+  const everything = await listAll();
+  const byId = new Map(everything.map((f) => [f.id, f]));
+  // ?raw=1 keeps only files inside a folder with "raw" in its name (usable footage).
+  const inRaw = (f: DriveFile) => {
+    let p = f.parents?.[0];
+    for (let i = 0; p && i < 20; i++) {
+      const parent = byId.get(p);
+      if (!parent) return false;
+      if (/raw/i.test(parent.name)) return true;
+      p = parent.parents?.[0];
+    }
+    return false;
+  };
+  const rawOnly = req.nextUrl.searchParams.get("raw") === "1" && everything.some((f) => f.mimeType === FOLDER && /raw/i.test(f.name));
+  const all = everything.filter((f) => (f.mimeType !== FOLDER || view === "search") && (!rawOnly || inRaw(f)));
   const is = (f: DriveFile, kind: string) =>
     kind === "videos" ? f.mimeType.startsWith("video/")
     : kind === "audio" ? f.mimeType.startsWith("audio/")
