@@ -317,3 +317,4 @@ h1, h2, h3 { font-family: var(--display); color: var(--deep); margin: 0; letter-
 .pc-steps { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 3px; }
 .pc-steps li { font-size: 13px; color: var(--soft); padding-left: 20px; position: relative; }
 .pc-steps li::before { content: "✓"; position: absolute; left: 2px; color: var(--pink); font-weight: 800; }
+.retry-btn { align-self: flex-start; }

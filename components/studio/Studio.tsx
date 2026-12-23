@@ -92,11 +92,26 @@ export default function Studio() {
     refreshCatalogue();
   }
 
+  // Re-runs the last request after an error, without typing it again.
+  function retry() {
+    if (busy) return;
+    let i = messages.length - 1;
+    while (i >= 0 && messages[i].role !== "user") i--;
+    if (i < 0) return;
+    const base = messages.slice(0, i + 1);
+    setMessages(base);
+    run(base);
+  }
+
   async function send(text: string) {
     if (!text.trim() || busy) return;
     const next: Msg[] = [...messages, { role: "user", text: text.trim() }];
     setMessages(next);
     setInput("");
+    run(next);
+  }
+
+  async function run(next: Msg[]) {
     setBusy(true);
     setProgress({ steps: [], made: [], started: Date.now() });
     setNow(Date.now());
@@ -197,6 +212,9 @@ export default function Studio() {
           {messages.map((m, i) => (
             <div key={i} className={`msg ${m.role}${m.error ? " err" : ""}`}>
               <div className="bubble">{m.text}</div>
+              {m.error && i === messages.length - 1 && !busy && (
+                <button className="btn small retry-btn" onClick={retry}>Try again</button>
+              )}
               {m.edits?.length ? (
                 <div className="edit-cards">
                   {m.edits.map((id) => {
