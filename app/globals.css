@@ -307,3 +307,13 @@ h1, h2, h3 { font-family: var(--display); color: var(--deep); margin: 0; letter-
 .ed-canvas-wrap { width: auto; max-width: 100%; height: auto; }
 .trim { grid-template-columns: 40px minmax(60px, 1fr) 58px; }
 @media (max-width: 860px) { .studio { grid-template-rows: auto minmax(0, 1fr); } .studio-tabs .chip { padding: 8px 18px; } }
+
+/* Live progress while the AI works */
+.progress-card { display: flex; flex-direction: column; gap: 8px; min-width: min(320px, 70vw); }
+.pc-head { display: flex; align-items: center; gap: 10px; }
+.pc-head strong { flex: 1; font-size: 14px; }
+.pc-time { font-size: 12px; font-weight: 700; color: var(--soft); font-variant-numeric: tabular-nums; }
+.pc-made { font-size: 13px; font-weight: 700; color: var(--deep); }
+.pc-steps { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 3px; }
+.pc-steps li { font-size: 13px; color: var(--soft); padding-left: 20px; position: relative; }
+.pc-steps li::before { content: "✓"; position: absolute; left: 2px; color: var(--pink); font-weight: 800; }

@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest } from "next/server";
 import { handler } from "@/lib/api";
 import { catalogueSummary, syncCatalogue, type Catalogue, type CatalogueItem } from "@/lib/catalogue";
 import { exportDocText, getFile, driveFetch } from "@/lib/drive";
@@ -187,65 +187,95 @@ function search(cat: Catalogue, args: { query?: string; kind?: string; folder?: 
   return list.map(({ i }) => ({ id: i.id, kind: i.kind, file: `${i.path}/${i.name}`, uploaded: i.createdTime?.slice(0, 10), seconds: i.durationSec, size: i.width && i.height ? `${i.width}x${i.height}` : undefined, description: i.description }));
 }
 
+function stepLabel(name: string, args: Record<string, any>, cat: Catalogue): string {
+  const names = (ids: string[] = []) => ids.map((id) => cat.items[id]?.name).filter(Boolean).slice(0, 3).join(", ") || "files";
+  switch (name) {
+    case "search_media": return args.query ? `Searching the Drive for “${args.query}”` : args.folder ? `Looking through ${args.folder}` : "Looking through the Drive";
+    case "look_at": return `Watching ${names(args.file_ids)}`;
+    case "analyze_style": return `Studying the style of ${names(args.file_ids)}`;
+    case "read_doc": return `Reading ${cat.items[args.file_id]?.name || "a doc"}`;
+    case "create_edit": return `Building “${args.plan?.title || "a video"}”`;
+    case "update_edit": return "Updating a video";
+    default: return "Working";
+  }
+}
+
+// Streams progress as newline-separated JSON events: step, edit, done, error.
 export const POST = handler(async (req: NextRequest) => {
   const { messages, edits: incoming } = (await req.json()) as { messages: Msg[]; edits: EditPlan[] };
-  const { cat, folders } = await syncCatalogue();
-  const known = Object.fromEntries(Object.values(cat.items).map((i) => [i.id, { kind: i.kind, durationSec: i.durationSec, name: i.name }]));
-  const edits: EditPlan[] = (incoming || []).map((e) => normalizePlan(e as never, known));
-  const changed = new Set<string>();
-  const today = new Date().toLocaleDateString("en-CA", { timeZone: "America/Toronto", weekday: "long", year: "numeric", month: "long", day: "numeric" });
-
-  const contents: Content[] = messages.slice(-20).map((m) => ({ role: m.role === "user" ? "user" : "model", parts: [{ text: m.text }] }));
-  let reply = "";
-  try {
-    for (let step = 0; step < 14; step++) {
-      const out = await generate({ system: systemPrompt(catalogueSummary(cat, folders), edits, today), contents, tools: TOOLS, temperature: 0.8 });
-      contents.push(out);
-      const calls = out.parts.filter((p): p is Extract<Part, { functionCall: unknown }> => "functionCall" in p);
-      if (!calls.length) { reply = textOf(out); break; }
-      const responses: Part[] = [];
-      for (const c of calls) {
-        const { name, args } = c.functionCall as { name: string; args: Record<string, any> };
-        let result: Record<string, unknown>;
-        try {
-          if (name === "search_media") result = { results: search(cat, args) };
-          else if (name === "read_doc") {
-            if (!cat.items[args.file_id]) throw new Error("Unknown file id");
-            result = { text: (await exportDocText(args.file_id)).slice(0, 8000) };
-          } else if (name === "look_at" || name === "analyze_style") {
-            const ids = ((args.file_ids || []) as string[]).filter((id) => cat.items[id]).slice(0, 4);
-            if (!ids.length) throw new Error("None of those file ids are in the Drive catalogue");
-            const parts: Part[] = [];
-            for (const id of ids) parts.push(...(await mediaParts(cat.items[id])));
-            const ask = name === "look_at"
-              ? `Answer precisely, with timestamps in seconds where useful: ${args.question}`
-              : `Describe the editing style of these videos as a reusable recipe: total length, number of cuts and average shot length, hook (first 1-2 s), on-screen text (exact wording examples, font look, size, colour, background box/outline, position, timing, animation), colour tone/filter, transitions, camera moves/zooms, music type and energy, structure beat by beat, end card/call to action. Be specific and concise.`;
-            const answer = await generate({ model: FAST_MODEL(), temperature: 0.3, contents: [{ role: "user", parts: [...parts, { text: ask }] }] });
-            result = { answer: textOf(answer) };
-          } else if (name === "create_edit") {
-            const plan = normalizePlan(args.plan || {}, known);
-            if (!plan.clips.length) throw new Error("The plan has no valid clips. Use real file ids of videos or photos.");
-            edits.push(plan);
-            changed.add(plan.id);
-            result = { ok: true, id: plan.id, duration: Math.round(planDuration(plan) * 10) / 10 };
-          } else if (name === "update_edit") {
-            const i = edits.findIndex((e) => e.id === args.id);
-            if (i < 0) throw new Error("No edit with that id");
-            const merged = { ...edits[i], ...(args.changes || {}), id: edits[i].id, audio: { ...edits[i].audio, ...((args.changes || {}).audio || {}) } };
-            edits[i] = normalizePlan(merged as never, known);
-            changed.add(edits[i].id);
-            result = { ok: true, id: edits[i].id, duration: Math.round(planDuration(edits[i]) * 10) / 10 };
-          } else result = { error: "Unknown tool" };
-        } catch (e) {
-          result = { error: (e as Error).message };
+  const enc = new TextEncoder();
+  const stream = new ReadableStream({
+    async start(controller) {
+      const send = (o: Record<string, unknown>) => controller.enqueue(enc.encode(JSON.stringify(o) + "\n"));
+      try {
+        send({ type: "step", text: "Reading the Drive catalogue" });
+        const { cat, folders } = await syncCatalogue();
+        const known = Object.fromEntries(Object.values(cat.items).map((i) => [i.id, { kind: i.kind, durationSec: i.durationSec, name: i.name }]));
+        const edits: EditPlan[] = (incoming || []).map((e) => normalizePlan(e as never, known));
+        const changed = new Set<string>();
+        let made = 0;
+        const today = new Date().toLocaleDateString("en-CA", { timeZone: "America/Toronto", weekday: "long", year: "numeric", month: "long", day: "numeric" });
+        const contents: Content[] = messages.slice(-20).map((m) => ({ role: m.role === "user" ? "user" : "model", parts: [{ text: m.text }] }));
+        let reply = "";
+        for (let step = 0; step < 14; step++) {
+          send({ type: "step", text: step === 0 ? "Planning" : "Deciding the next step" });
+          const out = await generate({ system: systemPrompt(catalogueSummary(cat, folders), edits, today), contents, tools: TOOLS, temperature: 0.8 });
+          contents.push(out);
+          const calls = out.parts.filter((p): p is Extract<Part, { functionCall: unknown }> => "functionCall" in p);
+          if (!calls.length) { reply = textOf(out); break; }
+          const responses: Part[] = [];
+          for (const c of calls) {
+            const { name, args } = c.functionCall as { name: string; args: Record<string, any> };
+            send({ type: "step", text: stepLabel(name, args || {}, cat) });
+            let result: Record<string, unknown>;
+            try {
+              if (name === "search_media") result = { results: search(cat, args) };
+              else if (name === "read_doc") {
+                if (!cat.items[args.file_id]) throw new Error("Unknown file id");
+                result = { text: (await exportDocText(args.file_id)).slice(0, 8000) };
+              } else if (name === "look_at" || name === "analyze_style") {
+                const ids = ((args.file_ids || []) as string[]).filter((id) => cat.items[id]).slice(0, 4);
+                if (!ids.length) throw new Error("None of those file ids are in the Drive catalogue");
+                const parts: Part[] = [];
+                for (const id of ids) parts.push(...(await mediaParts(cat.items[id])));
+                const ask = name === "look_at"
+                  ? `Answer precisely, with timestamps in seconds where useful: ${args.question}`
+                  : `Describe the editing style of these videos as a reusable recipe: total length, number of cuts and average shot length, hook (first 1-2 s), on-screen text (exact wording examples, font look, size, colour, background box/outline, position, timing, animation), colour tone/filter, transitions, camera moves/zooms, music type and energy, structure beat by beat, end card/call to action. Be specific and concise.`;
+                const answer = await generate({ model: FAST_MODEL(), temperature: 0.3, contents: [{ role: "user", parts: [...parts, { text: ask }] }] });
+                result = { answer: textOf(answer) };
+              } else if (name === "create_edit") {
+                const plan = normalizePlan(args.plan || {}, known);
+                if (!plan.clips.length) throw new Error("The plan has no valid clips. Use real file ids of videos or photos.");
+                edits.push(plan);
+                changed.add(plan.id);
+                made++;
+                send({ type: "edit", n: made, title: plan.title, edit: plan });
+                result = { ok: true, id: plan.id, duration: Math.round(planDuration(plan) * 10) / 10 };
+              } else if (name === "update_edit") {
+                const i = edits.findIndex((e) => e.id === args.id);
+                if (i < 0) throw new Error("No edit with that id");
+                const merged = { ...edits[i], ...(args.changes || {}), id: edits[i].id, audio: { ...edits[i].audio, ...((args.changes || {}).audio || {}) } };
+                edits[i] = normalizePlan(merged as never, known);
+                changed.add(edits[i].id);
+                send({ type: "edit", updated: true, title: edits[i].title, edit: edits[i] });
+                result = { ok: true, id: edits[i].id, duration: Math.round(planDuration(edits[i]) * 10) / 10 };
+              } else result = { error: "Unknown tool" };
+            } catch (e) {
+              result = { error: (e as Error).message };
+            }
+            responses.push({ functionResponse: { name, response: result } });
+          }
+          contents.push({ role: "user", parts: responses });
         }
-        responses.push({ functionResponse: { name, response: result } });
+        send({ type: "done", reply: reply || "Done.", edits, changed: [...changed] });
+      } catch (e) {
+        const msg = e instanceof GeminiError ? e.message : "Something went wrong. Try again.";
+        if (!(e instanceof GeminiError)) console.error(e);
+        send({ type: "error", error: msg });
+      } finally {
+        controller.close();
       }
-      contents.push({ role: "user", parts: responses });
-    }
-  } catch (e) {
-    if (e instanceof GeminiError) return NextResponse.json({ error: e.message, edits }, { status: e.status === 429 ? 429 : 502 });
-    throw e;
-  }
-  return NextResponse.json({ reply: reply || "Done.", edits, changed: [...changed] });
+    },
+  });
+  return new Response(stream, { headers: { "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "no-store", "X-Accel-Buffering": "no" } });
 });

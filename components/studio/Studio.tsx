@@ -23,6 +23,8 @@ export default function Studio() {
   const [openId, setOpenId] = useState<string | null>(null);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState<{ steps: string[]; made: string[]; started: number } | null>(null);
+  const [now, setNow] = useState(Date.now());
   const [cat, setCat] = useState<CatStatus>(null);
   const [learning, setLearning] = useState<{ done: number; total: number; note?: string } | null>(null);
   const [mobileTab, setMobileTab] = useState<"chat" | "edit">("chat");
@@ -42,7 +44,12 @@ export default function Studio() {
     if (!loaded.current) return;
     try { localStorage.setItem(STORE, JSON.stringify({ messages: messages.slice(-60), edits: edits.slice(-30) })); } catch {}
   }, [messages, edits]);
-  useEffect(() => { endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" }); }, [messages, busy]);
+  useEffect(() => { endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" }); }, [messages, busy, progress]);
+  useEffect(() => {
+    if (!busy) return;
+    const id = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [busy]);
 
   async function refreshCatalogue() {
     try {
@@ -91,22 +98,52 @@ export default function Studio() {
     setMessages(next);
     setInput("");
     setBusy(true);
+    setProgress({ steps: [], made: [], started: Date.now() });
+    setNow(Date.now());
     try {
       const r = await fetch("/api/ai/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ messages: next.filter((m) => !m.error).map(({ role, text }) => ({ role, text })), edits }),
       });
-      const j = await r.json().catch(() => ({}));
       if (r.status === 401) { window.location.href = "/login"; return; }
-      if (!r.ok) throw new Error(j.error || "The AI didn't answer. Try again.");
-      setEdits(j.edits);
-      setMessages((m) => [...m, { role: "assistant", text: j.reply, edits: j.changed }]);
-      if (j.changed?.length === 1) { setOpenId(j.changed[0]); }
+      if (!r.ok || !r.body) {
+        const j = await r.json().catch(() => ({}));
+        throw new Error(j.error || "The AI didn't answer. Try again.");
+      }
+      // Read progress events as they arrive.
+      const reader = r.body.getReader();
+      const dec = new TextDecoder();
+      let buf = "";
+      let finished = false;
+      while (!finished) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        let nl;
+        while ((nl = buf.indexOf("\n")) >= 0) {
+          const line = buf.slice(0, nl).trim();
+          buf = buf.slice(nl + 1);
+          if (!line) continue;
+          const ev = JSON.parse(line);
+          if (ev.type === "step") setProgress((p) => p && { ...p, steps: [...p.steps, ev.text] });
+          else if (ev.type === "edit") {
+            setEdits((list) => (list.some((e) => e.id === ev.edit.id) ? list.map((e) => (e.id === ev.edit.id ? ev.edit : e)) : [...list, ev.edit]));
+            if (!ev.updated) setProgress((p) => p && { ...p, made: [...p.made, ev.title] });
+          } else if (ev.type === "done") {
+            setEdits(ev.edits);
+            setMessages((m) => [...m, { role: "assistant", text: ev.reply, edits: ev.changed }]);
+            if (ev.changed?.length === 1) setOpenId(ev.changed[0]);
+            finished = true;
+          } else if (ev.type === "error") throw new Error(ev.error);
+        }
+      }
+      if (!finished) throw new Error("The connection dropped before the AI finished. Any videos it made are kept below; try again for the rest.");
     } catch (e) {
       setMessages((m) => [...m, { role: "assistant", text: (e as Error).message, error: true }]);
     } finally {
       setBusy(false);
+      setProgress(null);
     }
   }
 
@@ -164,7 +201,26 @@ export default function Studio() {
               ) : null}
             </div>
           ))}
-          {busy && <div className="msg assistant"><div className="bubble typing"><span /><span /><span /></div></div>}
+          {busy && progress && (
+            <div className="msg assistant">
+              <div className="bubble progress-card" aria-live="polite">
+                <div className="pc-head">
+                  <span className="typing"><span /><span /><span /></span>
+                  <strong>{progress.steps[progress.steps.length - 1] || "Starting"}…</strong>
+                  <span className="pc-time">{Math.max(0, Math.round((now - progress.started) / 1000))}s</span>
+                </div>
+                {progress.made.length > 0 && <div className="pc-made">{progress.made.length} video{progress.made.length === 1 ? "" : "s"} made so far</div>}
+                <ol className="pc-steps">
+                  {progress.steps.slice(0, -1).slice(-6).map((s, i) => <li key={i}>{s}</li>)}
+                </ol>
+                {progress.made.length > 0 && (
+                  <div className="edit-cards">
+                    {edits.filter((e) => progress.made.includes(e.title)).map((e) => <EditCard key={e.id} e={e} onOpen={() => { setOpenId(e.id); setMobileTab("edit"); }} />)}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
           <div ref={endRef} />
         </div>
 
