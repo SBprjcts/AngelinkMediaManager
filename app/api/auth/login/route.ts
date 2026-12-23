@@ -1,10 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
+import { siteOrigin } from "@/lib/origin";
 import { randomBytes } from "crypto";
 import { config, GOOGLE_SCOPES } from "@/lib/config";
 
 export async function GET(req: NextRequest) {
   const state = randomBytes(16).toString("hex");
-  const redirectUri = new URL("/api/auth/callback", req.nextUrl.origin).toString();
+  const redirectUri = new URL("/api/auth/callback", siteOrigin(req)).toString();
   const url = new URL("https://accounts.google.com/o/oauth2/v2/auth");
   url.search = new URLSearchParams({
     client_id: config.googleClientId(),

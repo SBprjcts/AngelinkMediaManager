@@ -1,10 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
+import { siteOrigin } from "@/lib/origin";
 import { decodeJwt } from "jose";
 import { config } from "@/lib/config";
 import { writeSession } from "@/lib/session";
 
 export async function GET(req: NextRequest) {
-  const fail = (reason: string) => NextResponse.redirect(new URL(`/login?error=${encodeURIComponent(reason)}`, req.nextUrl.origin));
+  const fail = (reason: string) => NextResponse.redirect(new URL(`/login?error=${encodeURIComponent(reason)}`, siteOrigin(req)));
   const code = req.nextUrl.searchParams.get("code");
   const state = req.nextUrl.searchParams.get("state");
   if (!code || !state || state !== req.cookies.get("amm_state")?.value) return fail("signin");
@@ -16,7 +17,7 @@ export async function GET(req: NextRequest) {
       code,
       client_id: config.googleClientId(),
       client_secret: config.googleClientSecret(),
-      redirect_uri: new URL("/api/auth/callback", req.nextUrl.origin).toString(),
+      redirect_uri: new URL("/api/auth/callback", siteOrigin(req)).toString(),
       grant_type: "authorization_code",
     }),
   });
@@ -36,7 +37,7 @@ export async function GET(req: NextRequest) {
     accessToken: t.access_token,
     expiresAt: Date.now() + t.expires_in * 1000,
   });
-  const out = NextResponse.redirect(new URL("/library", req.nextUrl.origin));
+  const out = NextResponse.redirect(new URL("/library", siteOrigin(req)));
   out.cookies.delete("amm_state");
   return out;
 }
