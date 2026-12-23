@@ -54,8 +54,9 @@ export async function generate(opts: {
       return { role: "model", parts: c.parts };
     }
     // Free-tier rate limit: wait and retry a few times.
-    if ((res.status === 429 || res.status === 503) && attempt < 3) {
-      await new Promise((r) => setTimeout(r, 4000 * (attempt + 1)));
+    // The browser retries rate limits itself, so only one short retry here (keeps requests fast).
+    if ((res.status === 429 || res.status === 503) && attempt < 1) {
+      await new Promise((r) => setTimeout(r, 3000));
       continue;
     }
     let msg = `Gemini error ${res.status}`;

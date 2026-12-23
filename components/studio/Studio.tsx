@@ -101,44 +101,49 @@ export default function Studio() {
     setProgress({ steps: [], made: [], started: Date.now() });
     setNow(Date.now());
     try {
-      const r = await fetch("/api/ai/chat", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ messages: next.filter((m) => !m.error).map(({ role, text }) => ({ role, text })), edits }),
-      });
-      if (r.status === 401) { window.location.href = "/login"; return; }
-      if (!r.ok || !r.body) {
-        const j = await r.json().catch(() => ({}));
-        throw new Error(j.error || "The AI didn't answer. Try again.");
-      }
-      // Read progress events as they arrive.
-      const reader = r.body.getReader();
-      const dec = new TextDecoder();
-      let buf = "";
-      let finished = false;
-      while (!finished) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        buf += dec.decode(value, { stream: true });
-        let nl;
-        while ((nl = buf.indexOf("\n")) >= 0) {
-          const line = buf.slice(0, nl).trim();
-          buf = buf.slice(nl + 1);
-          if (!line) continue;
-          const ev = JSON.parse(line);
-          if (ev.type === "step") setProgress((p) => p && { ...p, steps: [...p.steps, ev.text] });
-          else if (ev.type === "edit") {
-            setEdits((list) => (list.some((e) => e.id === ev.edit.id) ? list.map((e) => (e.id === ev.edit.id ? ev.edit : e)) : [...list, ev.edit]));
-            if (!ev.updated) setProgress((p) => p && { ...p, made: [...p.made, ev.title] });
-          } else if (ev.type === "done") {
-            setEdits(ev.edits);
-            setMessages((m) => [...m, { role: "assistant", text: ev.reply, edits: ev.changed }]);
-            if (ev.changed?.length === 1) setOpenId(ev.changed[0]);
-            finished = true;
-          } else if (ev.type === "error") throw new Error(ev.error);
+      const history = next.filter((m) => !m.error).map(({ role, text }) => ({ role, text }));
+      let current = edits;
+      let state: unknown = undefined;
+      const changed: string[] = [];
+      setProgress((p) => p && { ...p, steps: ["Reading the Drive"] });
+      for (let round = 0; round < 16; round++) {
+        let j: any = null;
+        for (let attempt = 0; attempt < 5; attempt++) {
+          const r = await fetch("/api/ai/chat", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ messages: history, edits: current, state }),
+          });
+          if (r.status === 401) { window.location.href = "/login"; return; }
+          const text = await r.text();
+          try { j = JSON.parse(text); } catch { j = null; }
+          if (r.ok && j) break;
+          if (r.status === 429) {
+            setProgress((p) => p && { ...p, steps: [...p.steps, "Waiting for Gemini's free limit (about 30s)"] });
+            await new Promise((res) => setTimeout(res, 30000));
+            continue;
+          }
+          if (r.status === 504 || (!j && attempt < 1)) { await new Promise((res) => setTimeout(res, 2000)); continue; }
+          throw new Error(j?.error || (r.status === 504 ? "A step took too long. Try again, or ask for fewer videos at once." : `The AI didn't answer (error ${r.status}). Try again.`));
         }
+        if (!j) throw new Error("The AI didn't answer. Try again.");
+        current = j.edits;
+        setEdits(j.edits);
+        if (j.done) {
+          setMessages((m) => [...m, { role: "assistant", text: j.reply, edits: changed }]);
+          if (changed.length === 1) setOpenId(changed[0]);
+          return;
+        }
+        for (const e of j.created || []) changed.push(e.id);
+        for (const e of j.updated || []) if (!changed.includes(e.id)) changed.push(e.id);
+        setProgress((p) => p && {
+          ...p,
+          steps: [...p.steps.filter((s) => s !== "Deciding the next step" && !s.startsWith("Waiting for Gemini")), ...(j.steps || []), "Deciding the next step"],
+          made: [...p.made, ...(j.created || []).map((e: EditPlan) => e.title)],
+        });
+        state = j.state;
       }
-      if (!finished) throw new Error("The connection dropped before the AI finished. Any videos it made are kept below; try again for the rest.");
+      setMessages((m) => [...m, { role: "assistant", text: "I stopped after many steps. The videos made so far are below; ask me to continue if you need more.", edits: changed }]);
     } catch (e) {
       setMessages((m) => [...m, { role: "assistant", text: (e as Error).message, error: true }]);
     } finally {

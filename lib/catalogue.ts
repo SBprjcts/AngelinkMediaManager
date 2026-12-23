@@ -22,7 +22,7 @@ export type CatalogueItem = {
   description?: string;
   tags?: string[];
 };
-export type Catalogue = { version: 1; updated: string; items: Record<string, CatalogueItem> };
+export type Catalogue = { version: 1; updated: string; items: Record<string, CatalogueItem>; folders?: { id: string; name: string; path: string }[] };
 
 const kindOf = (m: string): CatalogueItem["kind"] =>
   m.startsWith("video/") ? "video" : m.startsWith("image/") ? "photo" : m.startsWith("audio/") ? "audio"
@@ -108,9 +108,9 @@ export async function syncCatalogue() {
       height: f.videoMediaMetadata?.height || f.imageMediaMetadata?.height,
     };
   }
-  const next: Catalogue = { version: 1, updated: cat.updated, items };
   const pending = Object.values(items).filter((i) => (i.kind === "video" || i.kind === "photo") && !i.description).map((i) => i.id);
   const folders = all.filter((f) => f.mimeType === FOLDER).map((f) => ({ id: f.id, name: f.name, path: pathOf(f) === "(top)" ? f.name : `${pathOf(f)}/${f.name}` }));
+  const next: Catalogue = { version: 1, updated: cat.updated, items, folders };
   return { cat: next, fileId, pending, folders };
 }
 
