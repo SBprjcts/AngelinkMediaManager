@@ -2,7 +2,7 @@
 
 A private, pink web app for the Angelink team: browse the Angelink Google Drive, upload and organise content, and (coming next) make new Instagram and TikTok content with an AI chat and a simple video editor.
 
-## Features (Phase 1)
+## Features
 
 - Google sign-in, limited to the emails in `ALLOWED_EMAILS`
 - Library that mirrors the Drive live (no hard-coded folders), with breadcrumbs
@@ -12,6 +12,10 @@ A private, pink web app for the Angelink team: browse the Angelink Google Drive,
 - New folder, rename, move to trash (never a permanent delete)
 - Automatic monthly folder: when a new month starts, "Uploaded Content - <Mon YYYY>" is created with the same subfolders as the previous month
 - Works on phone (bottom tabs) and computer (sidebar)
+- **Catalogue**: Gemini describes every photo and video (sampled frames), stored as `_angelink-catalogue.json` in the Drive
+- **Studio**: a Gemini chat that knows the Drive and builds videos with tools (search, look at, analyse style, read captions docs, create and update edits)
+- **Editor**: clips with trims and order, photos with slow zoom, text layers (TikTok, Instagram and Angelink fonts, size, colour, box, outline, timing, animation, drag to move), formats, fades, filters, clip sound and music from the Drive, undo/redo
+- **Save to Drive**: renders in the browser (MP4 in Chrome and Safari), uploads to this month's platform folder and adds the caption to that folder's captions doc
 
 ## Setup
 
@@ -57,8 +61,6 @@ npm run dev                  # http://localhost:3000
 - **Uploads**: the server only opens a resumable upload session; the browser sends the bytes straight to Google (`lib/upload.ts`).
 - **Monthly folders**: `lib/months.ts` reads the naming pattern of the latest month folder and creates the next one.
 
-## Roadmap
+## Models
 
-- Phase 2: catalogue of every file (Gemini descriptions, stored as one JSON file in the Drive), captions docs
-- Phase 3: editor (clips, trims, text, fonts by platform, formats, music, styles, export, save to Drive)
-- Phase 4: Studio (Gemini chat that drives the editor, batches, style matching, captions)
+`GEMINI_MODEL` (default `gemini-3.8-flash`) runs the chat; `GEMINI_FAST_MODEL` (default `gemini-3.5-flash-lite`) describes files and watches videos. Change them in Vercel if Google renames models.
