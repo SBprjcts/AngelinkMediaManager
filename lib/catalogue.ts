@@ -21,6 +21,8 @@ export type CatalogueItem = {
   height?: number;
   description?: string;
   tags?: string[];
+  moments?: { t: number; d: string }[]; // timestamped moments for longer videos
+  detail?: number; // 2 = studied with timestamps (or short enough not to need them)
 };
 export type Catalogue = { version: 1; updated: string; items: Record<string, CatalogueItem>; folders?: { id: string; name: string; path: string }[] };
 
@@ -103,16 +105,23 @@ export async function syncCatalogue() {
       createdTime: f.createdTime,
       modifiedTime: f.modifiedTime,
       size: f.size ? Number(f.size) : undefined,
-      durationSec: f.videoMediaMetadata?.durationMillis ? Math.round(Number(f.videoMediaMetadata.durationMillis) / 100) / 10 : undefined,
+      durationSec: f.videoMediaMetadata?.durationMillis ? Math.round(Number(f.videoMediaMetadata.durationMillis) / 100) / 10 : (changed ? undefined : prev?.durationSec),
       width: f.videoMediaMetadata?.width || f.imageMediaMetadata?.width,
       height: f.videoMediaMetadata?.height || f.imageMediaMetadata?.height,
     };
   }
-  const pending = Object.values(items).filter((i) => (i.kind === "video" || i.kind === "photo") && !i.description).map((i) => i.id);
+  // Needs (re)studying: anything without a description, plus videos that are long or of unknown
+  // length and haven't had the timestamped pass yet.
+  const needs = (i: CatalogueItem) =>
+    (i.kind === "video" || i.kind === "photo") &&
+    (!i.description || (i.kind === "video" && (i.detail || 0) < 2 && (!i.durationSec || i.durationSec > 20)));
+  const pending = Object.values(items).filter(needs).map((i) => i.id);
   const folders = all.filter((f) => f.mimeType === FOLDER).map((f) => ({ id: f.id, name: f.name, path: pathOf(f) === "(top)" ? f.name : `${pathOf(f)}/${f.name}` }));
   const next: Catalogue = { version: 1, updated: cat.updated, items, folders };
   return { cat: next, fileId, pending, folders };
 }
+
+const fmtT = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 
 // A compact text version of the catalogue for the chat model.
 export function catalogueSummary(cat: Catalogue, folders: { path: string }[]) {
@@ -126,6 +135,7 @@ export function catalogueSummary(cat: Catalogue, folders: { path: string }[]) {
       i.durationSec ? `${i.durationSec}s` : "",
       i.width && i.height ? `${i.width}x${i.height}` : "",
       i.description ? `“${i.description}”` : "",
+      i.moments?.length ? `moments: ${i.moments.slice(0, 12).map((m) => `${fmtT(m.t)} ${m.d}`).join("; ")}` : "",
     ].filter(Boolean).join(" | "),
   );
   return `FOLDERS:\n${folders.map((f) => "- " + f.path).join("\n")}\n\nFILES (newest first; id | kind | path | uploaded | length | size | description):\n${lines.join("\n")}`;

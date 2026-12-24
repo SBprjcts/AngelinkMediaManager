@@ -62,7 +62,7 @@ export default function Studio() {
   async function learn() {
     if (!cat?.pending.length || learning) return;
     const list = cat.pending;
-    let updates: Record<string, { description: string; tags: string[] }> = {};
+    let updates: Record<string, { description: string; tags: string[]; moments?: { t: number; d: string }[]; durationSec?: number }> = {};
     const flush = async () => {
       if (!Object.keys(updates).length) return;
       await fetch("/api/catalogue", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ updates }) });
@@ -71,12 +71,12 @@ export default function Studio() {
     setLearning({ done: 0, total: list.length });
     for (let i = 0; i < list.length; i++) {
       const item = list[i];
-      let frames: string[] | undefined;
+      let sample: { frames?: string[]; times?: number[]; duration?: number } = {};
       if (item.kind === "video") {
-        try { frames = await sampleFrames(item.id, 4); } catch { frames = undefined; }
+        try { sample = await sampleFrames(item.id); } catch { sample = {}; }
       }
       for (let attempt = 0; attempt < 4; attempt++) {
-        const r = await fetch("/api/catalogue/describe", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ fileId: item.id, frames }) });
+        const r = await fetch("/api/catalogue/describe", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ fileId: item.id, ...sample }) });
         if (r.ok) { updates[item.id] = await r.json(); break; }
         if (r.status === 429) { setLearning({ done: i, total: list.length, note: "Waiting for Gemini's free limit…" }); await new Promise((res) => setTimeout(res, 20000)); continue; }
         const j = await r.json().catch(() => ({}));
@@ -187,7 +187,7 @@ export default function Studio() {
               {learning ? (
                 <span>Learning your files… {learning.done}/{learning.total}{learning.note ? ` · ${learning.note}` : ""}</span>
               ) : cat.pending.length ? (
-                <button className="btn small ghost" onClick={learn}><ISpark size={15} />Teach the AI {cat.pending.length} new file{cat.pending.length === 1 ? "" : "s"}</button>
+                <button className="btn small ghost" onClick={learn}><ISpark size={15} />Teach the AI {cat.pending.length} file{cat.pending.length === 1 ? "" : "s"}</button>
               ) : (
                 <span>The AI knows all {cat.total} photos and videos</span>
               )}

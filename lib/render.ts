@@ -468,8 +468,11 @@ function isLight(hex: string) {
   return 0.299 * r + 0.587 * g + 0.114 * b > 150;
 }
 
-/** Grabs a few frames from a Drive video (for the AI catalogue). */
-export async function sampleFrames(fileId: string, count = 4, size = 512): Promise<string[]> {
+/**
+ * Grabs frames from a Drive video for the AI catalogue. Short videos (20 s or less) get 4 frames;
+ * longer ones get one about every 4 seconds (up to 16), each with its time in seconds.
+ */
+export async function sampleFrames(fileId: string): Promise<{ frames: string[]; times: number[]; duration?: number }> {
   const v = document.createElement("video");
   v.muted = true;
   v.playsInline = true;
@@ -481,9 +484,13 @@ export async function sampleFrames(fileId: string, count = 4, size = 512): Promi
     v.onerror = () => rej(new Error("This video can't be read in this browser"));
     setTimeout(() => rej(new Error("Timed out loading video")), 30000);
   });
-  const dur = isFinite(v.duration) ? v.duration : 1;
+  const duration = isFinite(v.duration) && v.duration > 0 ? v.duration : undefined;
+  const dur = duration || 1;
+  const count = dur > 20 ? Math.min(16, Math.ceil(dur / 4)) : 4;
+  const size = count > 4 ? 384 : 512;
   const c = document.createElement("canvas");
-  const out: string[] = [];
+  const frames: string[] = [];
+  const times: number[] = [];
   for (let k = 0; k < count; k++) {
     const t = dur * ((k + 0.5) / count);
     await new Promise<void>((res) => {
@@ -495,9 +502,10 @@ export async function sampleFrames(fileId: string, count = 4, size = 512): Promi
     c.width = Math.round((v.videoWidth || size) * s);
     c.height = Math.round((v.videoHeight || size) * s);
     c.getContext("2d")!.drawImage(v, 0, 0, c.width, c.height);
-    out.push(c.toDataURL("image/jpeg", 0.72));
+    frames.push(c.toDataURL("image/jpeg", 0.7));
+    times.push(Math.round(t * 10) / 10);
   }
   v.removeAttribute("src");
   v.load();
-  return out;
+  return { frames, times, duration };
 }

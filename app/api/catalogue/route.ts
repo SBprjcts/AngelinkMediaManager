@@ -11,18 +11,29 @@ export const GET = handler(async () => {
   const items = Object.values(cat.items);
   return NextResponse.json({
     total: items.filter((i) => i.kind === "video" || i.kind === "photo").length,
-    described: items.filter((i) => i.description).length,
     pending: pending.map((id) => ({ id, kind: cat.items[id].kind, name: cat.items[id].name, durationSec: cat.items[id].durationSec })),
+    described: items.filter((i) => i.description).length,
     folders,
   });
 });
 
 // Saves AI descriptions: { updates: { [fileId]: { description, tags } } }
 export const POST = handler(async (req: NextRequest) => {
-  const { updates } = (await req.json()) as { updates: Record<string, { description: string; tags?: string[] }> };
+  const { updates } = (await req.json()) as { updates: Record<string, { description: string; tags?: string[]; moments?: { t: number; d: string }[]; durationSec?: number }> };
   const { cat, fileId } = await readCatalogue();
   for (const [id, u] of Object.entries(updates || {})) {
-    if (cat.items[id]) cat.items[id] = { ...cat.items[id], description: u.description.slice(0, 400), tags: (u.tags || []).slice(0, 12) };
+    if (!cat.items[id]) continue;
+    const moments = Array.isArray(u.moments)
+      ? u.moments.filter((m) => isFinite(m.t) && m.d).slice(0, 16).map((m) => ({ t: Math.round(m.t * 10) / 10, d: String(m.d).slice(0, 80) }))
+      : undefined;
+    cat.items[id] = {
+      ...cat.items[id],
+      description: u.description.slice(0, 400),
+      tags: (u.tags || []).slice(0, 12),
+      ...(moments ? { moments } : {}),
+      ...(u.durationSec && !cat.items[id].durationSec ? { durationSec: Math.round(u.durationSec * 10) / 10 } : {}),
+      detail: 2,
+    };
   }
   await writeCatalogue(cat, fileId);
   return NextResponse.json({ ok: true });
