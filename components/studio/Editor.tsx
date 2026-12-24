@@ -345,7 +345,8 @@ function SaveDialog({ mode, plan, comp, onClose }: { mode: "drive" | "device"; p
   const [folder, setFolder] = useState("");
   const [name, setName] = useState(plan.title.replace(/[^\w\s-]/g, "").trim().replace(/\s+/g, "_") || "angelink_edit");
   const [addCaption, setAddCaption] = useState(!!plan.caption);
-  const [stage, setStage] = useState<"ready" | "render" | "upload" | "done" | "error">("ready");
+  const [stage, setStage] = useState<"ready" | "prepare" | "render" | "upload" | "done" | "error">("ready");
+  const [prep, setPrep] = useState({ d: 0, n: 0 });
   const [progress, setProgress] = useState(0);
   const [msg, setMsg] = useState("");
   const [video, setVideo] = useState<{ blob: Blob; filename: string } | null>(null);
@@ -356,7 +357,11 @@ function SaveDialog({ mode, plan, comp, onClose }: { mode: "drive" | "device"; p
   const webmNote = (ext: string) => (ext === "webm" ? " This browser made a WebM file; Chrome on a computer or Safari makes MP4, which Instagram needs." : "");
   const go = async () => {
     try {
+      setStage("prepare");
+      setProgress(0);
+      await comp.prepare((d, n) => { setPrep({ d, n }); setProgress(n ? d / n : 1); });
       setStage("render");
+      setProgress(0);
       const out = await comp.export(setProgress);
       const filename = `${name.trim()}.${out.ext}`;
       setVideo({ blob: out.blob, filename });
@@ -381,7 +386,7 @@ function SaveDialog({ mode, plan, comp, onClose }: { mode: "drive" | "device"; p
       setStage("error");
     }
   };
-  const busy = stage === "render" || stage === "upload";
+  const busy = stage === "prepare" || stage === "render" || stage === "upload";
   return (
     <div className="dialog-back" onClick={busy ? undefined : onClose}>
       <div className="dialog" role="dialog" aria-modal="true" aria-label={mode === "drive" ? "Save to Drive" : "Download"} onClick={(e) => e.stopPropagation()}>
@@ -409,7 +414,7 @@ function SaveDialog({ mode, plan, comp, onClose }: { mode: "drive" | "device"; p
         )}
         {busy && (
           <>
-            <p>{stage === "render" ? "Making the video…" : "Uploading to Drive…"}</p>
+            <p>{stage === "prepare" ? `Getting clips ready… ${prep.d} of ${prep.n}` : stage === "render" ? `Making the video… (takes about ${Math.round(planDuration(plan))}s)` : "Uploading to Drive…"}</p>
             <div className="bar"><i style={{ width: `${Math.round(progress * 100)}%` }} /></div>
           </>
         )}

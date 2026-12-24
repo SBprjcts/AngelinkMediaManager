@@ -29,6 +29,8 @@ export class Composer {
   onTime?: (t: number) => void;
   onEnd?: () => void;
   onState?: (s: { loading: boolean }) => void;
+  private blobs = new Map<string, string>(); // fileId -> object URL of a downloaded clip
+  private fetching = new Map<string, Promise<void>>();
   private raf = 0;
   private lastTs = 0;
   private active = -1;
@@ -46,6 +48,8 @@ export class Composer {
     this.pause();
     for (const el of this.els.values()) if (el instanceof HTMLVideoElement) { el.removeAttribute("src"); el.load(); }
     this.els.clear();
+    for (const u of this.blobs.values()) URL.revokeObjectURL(u);
+    this.blobs.clear();
     this.music?.pause();
     this.audio?.ctx.close().catch(() => {});
   }
@@ -70,7 +74,7 @@ export class Composer {
         this.els.set(this.key(c), img);
       } else {
         const v = document.createElement("video");
-        v.src = src(c.fileId);
+        v.src = this.blobs.get(c.fileId) || src(c.fileId);
         v.preload = "auto";
         v.playsInline = true;
         v.crossOrigin = "anonymous";
@@ -91,8 +95,51 @@ export class Composer {
       }
     }
     this.applyVolumes();
+    for (const c of plan.clips) if (c.kind === "video") this.prefetch(c.fileId);
     if (this.t > this.duration) this.t = 0;
     if (!this.playing) this.seek(this.t);
+  }
+
+  /**
+   * Downloads a clip into the browser when it's small enough (under 80 MB, 40 MB on phones),
+   * so playback and recording read it from memory instead of streaming it from Drive.
+   */
+  prefetch(fileId: string): Promise<void> {
+    if (this.blobs.has(fileId)) return Promise.resolve();
+    const running = this.fetching.get(fileId);
+    if (running) return running;
+    const limit = matchMedia("(pointer: coarse)").matches ? 40e6 : 80e6;
+    const job = (async () => {
+      try {
+        const meta = await (await fetch(`/api/drive/file/${fileId}`)).json();
+        if (!meta.size || Number(meta.size) > limit) return;
+        const res = await fetch(src(fileId));
+        if (!res.ok) return;
+        const url = URL.createObjectURL(await res.blob());
+        this.blobs.set(fileId, url);
+        // Swap the streaming source for the downloaded copy where it isn't playing.
+        for (const c of this.plan?.clips || []) {
+          if (c.fileId !== fileId) continue;
+          const el = this.els.get(this.key(c));
+          if (!(el instanceof HTMLVideoElement) || (this.playing && !el.paused)) continue;
+          const at = el.currentTime || c.start;
+          el.src = url;
+          el.addEventListener("loadedmetadata", () => { el.currentTime = at; }, { once: true });
+        }
+      } catch { /* keep streaming */ }
+    })();
+    this.fetching.set(fileId, job);
+    return job;
+  }
+
+  /** Gets every clip ready before recording: downloads small ones, buffers the rest. */
+  async prepare(onProgress?: (done: number, total: number) => void) {
+    const ids = [...new Set((this.plan?.clips || []).filter((c) => c.kind === "video").map((c) => c.fileId))];
+    let done = 0;
+    onProgress?.(0, ids.length);
+    await Promise.all(ids.map((id) => this.prefetch(id).then(() => onProgress?.(++done, ids.length))));
+    // Make sure each clip's element can play from its start point.
+    await Promise.all((this.plan?.clips || []).map((c, i) => this.waitReady(i, c)));
   }
 
   // Routes media sound through Web Audio so it can be mixed and recorded.
@@ -329,6 +376,7 @@ export class Composer {
     this.pause();
     this.seek(0);
     await this.waitReady(0);
+    this.seek(0);
     const stream = this.canvas.captureStream(30);
     for (const tr of a.rec.stream.getAudioTracks()) stream.addTrack(tr);
     const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 8_000_000, audioBitsPerSecond: 160_000 });
@@ -351,8 +399,8 @@ export class Composer {
     return { blob: new Blob(chunks, { type }), ext: type === "video/mp4" ? "mp4" : "webm", mime: type };
   }
 
-  private waitReady(i: number) {
-    const clip = this.plan?.clips[i];
+  private waitReady(i: number, c?: Clip) {
+    const clip = c || this.plan?.clips[i];
     const el = clip && this.els.get(this.key(clip));
     return new Promise<void>((res) => {
       const ok = () => (el instanceof HTMLVideoElement ? el.readyState >= 3 && !el.seeking : !el || (el.complete && el.naturalWidth > 0));

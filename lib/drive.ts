@@ -79,22 +79,27 @@ export async function getFile(id: string): Promise<DriveFile> {
 }
 
 // True when the file sits inside the app's root folder (or is the root itself).
-const insideCache = new Map<string, boolean>();
+// Remembers which files and folders are inside the root, so streaming a video (many small
+// range requests) doesn't re-check the folder chain with Google every time.
+const insideCache = new Map<string, { ok: boolean; at: number }>();
+const TTL = 10 * 60 * 1000;
 export async function isInsideRoot(id: string): Promise<boolean> {
   const root = config.driveRootId();
+  const hit = insideCache.get(id);
+  if (hit && Date.now() - hit.at < TTL) return hit.ok;
   const seen: string[] = [];
   let cur = id;
   let result = false;
   for (let i = 0; i < 25; i++) {
     if (cur === root) { result = true; break; }
-    if (insideCache.has(cur)) { result = insideCache.get(cur)!; break; }
+    const c = insideCache.get(cur);
+    if (c && Date.now() - c.at < TTL) { result = c.ok; break; }
     seen.push(cur);
     const f = await getFile(cur);
     if (!f.parents?.length) break;
     cur = f.parents[0];
   }
-  // Only folders are cached as "inside": files can move, but this keeps lookups cheap.
-  for (const s of seen.slice(1)) insideCache.set(s, result);
+  for (const s of seen) insideCache.set(s, { ok: result, at: Date.now() });
   return result;
 }
 
