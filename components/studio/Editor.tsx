@@ -46,6 +46,17 @@ export default function Editor({ plan, onChange }: { plan: EditPlan; onChange: (
       }
     }
   }, [plan]);
+  // Once real clip lengths are known, pull in any cut that runs past the end of its clip.
+  useEffect(() => {
+    const fixed = plan.clips.map((c) => {
+      const d = durations[c.fileId];
+      if (c.kind !== "video" || !d || c.end <= d + 0.05) return c;
+      const end = Math.max(0.3, d);
+      return { ...c, start: Math.min(c.start, end - 0.3), end };
+    });
+    if (fixed.some((c, i) => c !== plan.clips[i])) onChange({ ...plan, clips: fixed });
+  }, [durations]); // eslint-disable-line react-hooks/exhaustive-deps
+
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement)?.closest("input,textarea,select")) return;

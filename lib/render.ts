@@ -32,6 +32,8 @@ export class Composer {
   private blobs = new Map<string, string>(); // fileId -> object URL of a downloaded clip
   private fetching = new Map<string, Promise<void>>();
   private raf = 0;
+  private exporting = false; // while recording, the clock is the wall clock so length is exact
+  private drewFrame = false;
   private lastTs = 0;
   private active = -1;
   private audio?: { ctx: AudioContext; master: GainNode; rec: MediaStreamAudioDestinationNode; gains: Map<MediaEl | HTMLAudioElement, GainNode> };
@@ -138,8 +140,19 @@ export class Composer {
     let done = 0;
     onProgress?.(0, ids.length);
     await Promise.all(ids.map((id) => this.prefetch(id).then(() => onProgress?.(++done, ids.length))));
-    // Make sure each clip's element can play from its start point.
+    // Make sure each clip can play from its start point, and name any that can't.
     await Promise.all((this.plan?.clips || []).map((c, i) => this.waitReady(i, c)));
+    const bad = (this.plan?.clips || []).filter((c) => {
+      const el = this.els.get(this.key(c));
+      return el instanceof HTMLVideoElement && (el.error || el.readyState < 2);
+    });
+    if (bad.length) {
+      const names = [...new Set(bad.map((c) => c.name || "a clip"))].join(", ");
+      const codec = bad.some((c) => this.els.get(this.key(c)) instanceof HTMLVideoElement && (this.els.get(this.key(c)) as HTMLVideoElement).error);
+      throw new Error(codec
+        ? `${names} can't be played in this browser (iPhone HEVC video). Save from Safari or Chrome on a Mac, or swap that clip.`
+        : `${names} took too long to load from the Drive. Try again, or swap it for a smaller clip.`);
+    }
   }
 
   // Routes media sound through Web Audio so it can be mixed and recorded.
@@ -227,13 +240,21 @@ export class Composer {
   private tick(ts: number) {
     if (!this.plan) return;
     if (this.playing) {
-      const dt = this.lastTs ? (ts - this.lastTs) / 1000 : 0;
+      const dt = this.lastTs ? Math.min(0.25, (ts - this.lastTs) / 1000) : 0;
       this.lastTs = ts;
       const { i, off } = this.locate(this.t);
       const clip = this.plan.clips[i];
       const el = clip && this.els.get(this.key(clip));
       if (i !== this.active) { this.active = i; this.seek(this.t); }
-      if (el instanceof HTMLVideoElement) {
+      if (this.exporting) {
+        // Recording: time always moves forward, and videos are nudged to keep up.
+        this.t += dt;
+        if (el instanceof HTMLVideoElement) {
+          const want = clip.start + (this.t - off);
+          if (el.paused && el.readyState >= 2) el.play().catch(() => {});
+          if (!el.seeking && Math.abs(el.currentTime - want) > 0.4) el.currentTime = Math.min(want, clip.end);
+        }
+      } else if (el instanceof HTMLVideoElement) {
         if (!el.paused && !el.seeking) this.t = off + (el.currentTime - clip.start);
         else if (el.paused && !el.seeking && el.readyState >= 2) el.play().catch(() => {});
         if (el.currentTime >= clip.end - 0.02 || el.ended) this.t = off + (clip.end - clip.start) + 0.001;
@@ -282,9 +303,14 @@ export class Composer {
           }
           ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
           ctx.drawImage(el, (W - iw * s) / 2, (H - ih * s) / 2, iw * s, ih * s);
+          this.drewFrame = true;
           ctx.globalAlpha = 1;
           ctx.filter = "none";
           void local;
+        } else if (this.drewFrame) {
+          // Clip not ready yet: keep the last picture instead of flashing a loading screen.
+          ctx.restore();
+          return;
         } else {
           this.loadingFrame(W, H);
         }
@@ -379,7 +405,7 @@ export class Composer {
     this.seek(0);
     const stream = this.canvas.captureStream(30);
     for (const tr of a.rec.stream.getAudioTracks()) stream.addTrack(tr);
-    const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 8_000_000, audioBitsPerSecond: 160_000 });
+    const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 14_000_000, audioBitsPerSecond: 192_000 });
     const chunks: Blob[] = [];
     rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
     const done = new Promise<void>((res) => (rec.onstop = () => res()));
@@ -387,8 +413,14 @@ export class Composer {
     this.onTime = (t) => { prevTime?.(t); onProgress?.(t / this.duration); };
     const ended = new Promise<void>((res) => (this.onEnd = () => { prevEnd?.(); res(); }));
     rec.start(250);
-    await this.play();
-    await ended;
+    this.exporting = true;
+    try {
+      await this.play();
+      // Safety net: never record much longer than the video itself.
+      await Promise.race([ended, new Promise<void>((res) => setTimeout(() => { this.pause(); res(); }, (this.duration + 10) * 1000))]);
+    } finally {
+      this.exporting = false;
+    }
     await new Promise((r) => setTimeout(r, 150));
     rec.stop();
     await done;
@@ -403,9 +435,9 @@ export class Composer {
     const clip = c || this.plan?.clips[i];
     const el = clip && this.els.get(this.key(clip));
     return new Promise<void>((res) => {
-      const ok = () => (el instanceof HTMLVideoElement ? el.readyState >= 3 && !el.seeking : !el || (el.complete && el.naturalWidth > 0));
+      const ok = () => (el instanceof HTMLVideoElement ? (el.readyState >= 3 && !el.seeking) || !!el.error : !el || (el.complete && el.naturalWidth > 0));
       const start = Date.now();
-      const check = () => (ok() || Date.now() - start > 15000 ? res() : setTimeout(check, 100));
+      const check = () => (ok() || Date.now() - start > 45000 ? res() : setTimeout(check, 150));
       check();
     });
   }

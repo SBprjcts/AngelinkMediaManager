@@ -74,10 +74,23 @@ export function normalizePlan(raw: Partial<EditPlan> & Record<string, unknown>, 
       const len = clamp(num(c.end, 3) - num(c.start, 0) || 3, 0.5, 15);
       clips.push({ id: c.id || uid(), fileId: c.fileId!, name: k.name, kind, start: 0, end: len, zoom: c.zoom ?? true });
     } else {
-      const dur = k.durationSec || 600;
+      // When Drive doesn't report a length (common for iPhone .MOV files), keep cuts short.
+      const known = !!k.durationSec;
+      const dur = k.durationSec || 120;
       const start = clamp(num(c.start, 0), 0, Math.max(0, dur - 0.3));
-      const end = clamp(num(c.end, start + 3), start + 0.3, dur);
+      const maxLen = opts.layout ? 15 : known ? dur : 30;
+      const end = clamp(num(c.end, start + 3), start + 0.3, Math.min(dur, start + maxLen));
       clips.push({ id: c.id || uid(), fileId: c.fileId!, name: k.name, kind, start, end, zoom: !!c.zoom });
+    }
+  }
+  if (opts.layout) {
+    // AI-made videos stay social-length: at most 90 seconds in total.
+    let left = 90;
+    for (let i = 0; i < clips.length; i++) {
+      const len = clips[i].end - clips[i].start;
+      if (left <= 0.3) { clips.length = i; break; }
+      if (len > left) clips[i].end = clips[i].start + left;
+      left -= clips[i].end - clips[i].start;
     }
   }
   const total = clips.reduce((s, c) => s + c.end - c.start, 0) || 1;
