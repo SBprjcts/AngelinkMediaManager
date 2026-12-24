@@ -105,6 +105,7 @@ const TOOLS: FunctionDecl[] = [
               },
             },
             caption: { type: "string", description: "Post caption with hashtags, in the Angelink voice" },
+            use_non_raw: { type: "boolean", description: "Only true when the user explicitly asked to use clips from folders other than the raw footage folder in this request." },
           },
           required: ["title", "platform", "format", "clips"],
         },
@@ -133,7 +134,7 @@ How the Drive works (it can change, so read the folder paths below rather than a
 
 How you work:
 - Always use real file ids from the catalogue or search_media. Never invent ids.
-- Clips (videos and photos placed in an edit) come ONLY from the raw footage folder (the folder with "Raw" in its name). Every other folder is for reference (style, voice, what's already posted) or is where finished content is saved: study it, never cut from it.
+- Clips (videos and photos placed in an edit) come from the raw footage folder (the folder with "Raw" in its name). Every other folder is for reference (style, voice, what's already posted) or is where finished content is saved: study it, don't cut from it. The one exception: if the user explicitly asks to use clips from another folder (e.g. "remix my posted TikToks", "use the graphics"), set use_non_raw: true in that plan.
 - Text: never let two text layers be on screen at the same time in the same place. Prefer one text at a time (hook, then each beat, then the call to action, each replacing the last). If two must show together, put them in different zones (e.g. y 0.2 and y 0.7). Keep each text short (max ~8 words).
 - Longer raw videos list timestamped "moments" in the catalogue: cut around those times (e.g. a moment at 0:31 → start 30.5, end 33). Use look_at to find the best moments (with timestamps) before cutting raw footage when descriptions aren't enough; use analyze_style on finished or reference videos before matching a style; read the captions docs to match the voice.
 - Build videos with create_edit (one call per video). When asked for several, vary hooks, clip order, text and pacing. Typical Reels/TikToks: 7-20 s total (never over 60 s unless asked), first text hook within 0.5 s, each clip 1-4 s (max 15 s), 9:16. start/end are seconds inside the source clip and must be within its length from the catalogue. Keep text inside the safe area (y 0.12-0.8).
@@ -271,7 +272,7 @@ export const POST = handler(async (req: NextRequest) => {
           result = { answer: textOf(answer) };
         } else if (name === "create_edit") {
           const asked = ((args.plan?.clips || []) as { fileId: string }[]).map((c) => c.fileId);
-          const plan = normalizePlan(args.plan || {}, known, { layout: true });
+          const plan = normalizePlan(args.plan || {}, args.plan?.use_non_raw ? allKnown : known, { layout: true });
           if (!plan.clips.length) throw new Error(notRaw(asked).length ? `Clips must come from the raw footage folder. These aren't raw: ${notRaw(asked).join(", ")}.` : "The plan has no valid clips. Use real file ids of raw videos or photos.");
           edits.push(plan);
           created.push(plan);
@@ -282,7 +283,7 @@ export const POST = handler(async (req: NextRequest) => {
           const merged = { ...edits[i], ...(args.changes || {}), id: edits[i].id, audio: { ...edits[i].audio, ...((args.changes || {}).audio || {}) } };
           const askedU = ((args.changes?.clips || []) as { fileId: string }[]).map((c) => c.fileId);
           const keep = new Set(edits[i].clips.map((c) => c.fileId));
-          const knownU = { ...known, ...Object.fromEntries([...keep].filter((id) => allKnown[id]).map((id) => [id, allKnown[id]])) };
+          const knownU = { ...(args.changes?.use_non_raw ? allKnown : known), ...Object.fromEntries([...keep].filter((id) => allKnown[id]).map((id) => [id, allKnown[id]])) };
           edits[i] = normalizePlan(merged as never, knownU, { layout: !!args.changes?.texts || !!args.changes?.clips });
           updated.push(edits[i]);
           const skipped = notRaw(askedU.filter((id) => !keep.has(id)));

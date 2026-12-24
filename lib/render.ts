@@ -33,6 +33,8 @@ export class Composer {
   private fetching = new Map<string, Promise<void>>();
   private raf = 0;
   private exporting = false; // while recording, the clock is the wall clock so length is exact
+  private lastJump = 0;
+  private track: (MediaStreamTrack & { requestFrame?: () => void }) | null = null;
   private drewFrame = false;
   private lastTs = 0;
   private active = -1;
@@ -233,7 +235,7 @@ export class Composer {
 
   pause() {
     this.playing = false;
-    for (const el of this.els.values()) if (el instanceof HTMLVideoElement) el.pause();
+    for (const el of this.els.values()) if (el instanceof HTMLVideoElement) { el.pause(); el.playbackRate = 1; }
     this.music?.pause();
   }
 
@@ -252,7 +254,16 @@ export class Composer {
         if (el instanceof HTMLVideoElement) {
           const want = clip.start + (this.t - off);
           if (el.paused && el.readyState >= 2) el.play().catch(() => {});
-          if (!el.seeking && Math.abs(el.currentTime - want) > 0.4) el.currentTime = Math.min(want, clip.end);
+          const drift = el.currentTime - want; // below 0 = the clip is behind
+          if (!el.seeking && Math.abs(drift) > 1.5 && ts - this.lastJump > 2000) {
+            // Far off (e.g. after a long stall): jump once, then let it play.
+            el.currentTime = Math.min(want, clip.end);
+            el.playbackRate = 1;
+            this.lastJump = ts;
+          } else {
+            // Slightly off: speed up or slow down a touch instead of jumping, so it never freezes.
+            el.playbackRate = drift < -0.12 ? 1.2 : drift > 0.12 ? 0.85 : 1;
+          }
         }
       } else if (el instanceof HTMLVideoElement) {
         if (!el.paused && !el.seeking) this.t = off + (el.currentTime - clip.start);
@@ -310,6 +321,7 @@ export class Composer {
         } else if (this.drewFrame) {
           // Clip not ready yet: keep the last picture instead of flashing a loading screen.
           ctx.restore();
+          if (this.exporting) this.track?.requestFrame?.();
           return;
         } else {
           this.loadingFrame(W, H);
@@ -319,6 +331,7 @@ export class Composer {
     this.boxes = [];
     for (const tl of p?.texts || []) this.drawText(tl, W, H);
     ctx.restore();
+    if (this.exporting) this.track?.requestFrame?.();
   }
 
   private loadingFrame(W: number, H: number) {
@@ -403,7 +416,10 @@ export class Composer {
     this.seek(0);
     await this.waitReady(0);
     this.seek(0);
-    const stream = this.canvas.captureStream(30);
+    // Capture a frame each time the editor draws one (steady, no skipped or doubled frames).
+    const stream = this.canvas.captureStream(0);
+    this.track = stream.getVideoTracks()[0] as MediaStreamTrack & { requestFrame?: () => void };
+    if (!this.track?.requestFrame) { for (const tr of stream.getVideoTracks()) tr.stop(); stream.getVideoTracks().forEach((tr) => stream.removeTrack(tr)); const s2 = this.canvas.captureStream(30); s2.getVideoTracks().forEach((tr) => stream.addTrack(tr)); this.track = null; }
     for (const tr of a.rec.stream.getAudioTracks()) stream.addTrack(tr);
     const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 14_000_000, audioBitsPerSecond: 192_000 });
     const chunks: Blob[] = [];
@@ -425,6 +441,7 @@ export class Composer {
     rec.stop();
     await done;
     for (const tr of stream.getVideoTracks()) tr.stop();
+    this.track = null;
     this.onTime = prevTime;
     this.onEnd = prevEnd;
     const type = mime.split(";")[0];
