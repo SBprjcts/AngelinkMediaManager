@@ -18,7 +18,7 @@ export default function Editor({ plan, onChange }: { plan: EditPlan; onChange: (
   const [sel, setSel] = useState<string | null>(plan.texts[0]?.id || null);
   const [tab, setTab] = useState<"clips" | "text" | "sound" | "caption">("clips");
   const [picker, setPicker] = useState<null | "clip" | "music">(null);
-  const [saving, setSaving] = useState(false);
+  const [saving, setSaving] = useState<null | "drive" | "device">(null);
   const [durations, setDurations] = useState<Record<string, number>>({});
   const history = useRef<EditPlan[]>([]);
   const future = useRef<EditPlan[]>([]);
@@ -129,7 +129,10 @@ export default function Editor({ plan, onChange }: { plan: EditPlan; onChange: (
             <button className="btn small ghost" onClick={redo} disabled={!future.current.length}>Redo</button>
           </div>
         </div>
-        <button className="btn save-btn" onClick={() => setSaving(true)}>Save to Drive</button>
+        <div className="save-row">
+          <button className="btn save-btn" onClick={() => setSaving("drive")}>Save to Drive</button>
+          <button className="btn ghost save-btn" onClick={() => setSaving("device")}>Download</button>
+        </div>
       </div>
 
       <div className="ed-panel">
@@ -284,7 +287,7 @@ export default function Editor({ plan, onChange }: { plan: EditPlan; onChange: (
           }}
         />
       )}
-      {saving && <SaveDialog plan={plan} comp={comp.current!} onClose={() => setSaving(false)} />}
+      {saving && <SaveDialog mode={saving} plan={plan} comp={comp.current!} onClose={() => setSaving(null)} />}
     </div>
   );
 }
@@ -319,7 +322,25 @@ function MediaPicker({ kind, onPick, onClose }: { kind: "media" | "audio"; onPic
   );
 }
 
-function SaveDialog({ plan, comp, onClose }: { plan: EditPlan; comp: Composer; onClose: () => void }) {
+/** Gives a finished video to the person: the share sheet on phones (so "Save Video" puts it in Photos), a normal download elsewhere. */
+async function downloadVideo(blob: Blob, filename: string) {
+  const file = new File([blob], filename, { type: blob.type });
+  const nav = navigator as Navigator & { canShare?: (d: { files: File[] }) => boolean };
+  const touch = window.matchMedia("(pointer: coarse)").matches;
+  if (touch && nav.canShare?.({ files: [file] })) {
+    try { await nav.share({ files: [file] }); return; } catch (e) { if ((e as Error).name === "AbortError") return; }
+  }
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
+function SaveDialog({ mode, plan, comp, onClose }: { mode: "drive" | "device"; plan: EditPlan; comp: Composer; onClose: () => void }) {
   const [dest, setDest] = useState<{ suggested: { id: string; path: string } | null; folders: { id: string; path: string }[] } | null>(null);
   const [folder, setFolder] = useState("");
   const [name, setName] = useState(plan.title.replace(/[^\w\s-]/g, "").trim().replace(/\s+/g, "_") || "angelink_edit");
@@ -327,48 +348,66 @@ function SaveDialog({ plan, comp, onClose }: { plan: EditPlan; comp: Composer; o
   const [stage, setStage] = useState<"ready" | "render" | "upload" | "done" | "error">("ready");
   const [progress, setProgress] = useState(0);
   const [msg, setMsg] = useState("");
+  const [video, setVideo] = useState<{ blob: Blob; filename: string } | null>(null);
   useEffect(() => {
+    if (mode !== "drive") return;
     fetch(`/api/save/destination?platform=${plan.platform}`).then((r) => r.json()).then((j) => { setDest(j); setFolder(j.suggested?.id || j.folders?.[0]?.id || ""); }).catch(() => setDest({ suggested: null, folders: [] }));
-  }, [plan.platform]);
+  }, [plan.platform, mode]);
+  const webmNote = (ext: string) => (ext === "webm" ? " This browser made a WebM file; Chrome on a computer or Safari makes MP4, which Instagram needs." : "");
   const go = async () => {
     try {
       setStage("render");
       const out = await comp.export(setProgress);
+      const filename = `${name.trim()}.${out.ext}`;
+      setVideo({ blob: out.blob, filename });
+      if (mode === "device") {
+        setMsg(`“${filename}” is ready.${webmNote(out.ext)}`);
+        setStage("done");
+        return;
+      }
       setStage("upload");
       setProgress(0);
-      const file = await uploadToDrive(out.blob, { parentId: folder, name: `${name}.${out.ext}`, mimeType: out.mime, onProgress: setProgress });
+      const file = await uploadToDrive(out.blob, { parentId: folder, name: filename, mimeType: out.mime, onProgress: setProgress });
       let note = "";
       if (addCaption && plan.caption?.trim()) {
         const r = await fetch("/api/save/caption", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ folderId: folder, title: file.name, caption: plan.caption, platform: plan.platform }) });
         const j = await r.json().catch(() => ({}));
         note = r.ok ? ` Caption added to “${j.docName}”.` : " The caption couldn't be added to the doc.";
       }
-      setMsg(`Saved “${file.name}” to ${dest?.folders.find((f) => f.id === folder)?.path || "the Drive"}.${note}${out.ext === "webm" ? " This browser saved WebM; Chrome on a computer or Safari saves MP4, which Instagram needs." : ""}`);
+      setMsg(`Saved “${file.name}” to ${dest?.folders.find((f) => f.id === folder)?.path || "the Drive"}.${note}${webmNote(out.ext)}`);
       setStage("done");
     } catch (e) {
-      setMsg((e as Error).message);
+      setMsg((e as Error).message + (video ? " The video was made, so you can still download it." : ""));
       setStage("error");
     }
   };
+  const busy = stage === "render" || stage === "upload";
   return (
-    <div className="dialog-back" onClick={stage === "render" || stage === "upload" ? undefined : onClose}>
-      <div className="dialog" role="dialog" aria-modal="true" aria-label="Save to Drive" onClick={(e) => e.stopPropagation()}>
-        <h2>Save to Drive</h2>
+    <div className="dialog-back" onClick={busy ? undefined : onClose}>
+      <div className="dialog" role="dialog" aria-modal="true" aria-label={mode === "drive" ? "Save to Drive" : "Download"} onClick={(e) => e.stopPropagation()}>
+        <h2>{mode === "drive" ? "Save to Drive" : "Download to this device"}</h2>
         {stage === "ready" && (
           <>
             <label className="field">File name <input value={name} onChange={(e) => setName(e.target.value)} /></label>
-            <label className="field">Folder
-              <select value={folder} onChange={(e) => setFolder(e.target.value)} disabled={!dest}>
-                {!dest && <option>Loading folders…</option>}
-                {dest?.folders.map((f) => <option key={f.id} value={f.id}>{f.path}{f.id === dest.suggested?.id ? " (suggested)" : ""}</option>)}
-              </select>
-            </label>
-            {plan.caption && <label className="check"><input type="checkbox" checked={addCaption} onChange={(e) => setAddCaption(e.target.checked)} /> Add the caption to this folder&apos;s captions doc</label>}
-            <p className="hint">The video plays through once while it's made ({Math.round(planDuration(plan))}s). Keep this tab open.</p>
-            <div className="row"><button className="btn ghost" onClick={onClose}>Cancel</button><button className="btn" onClick={go} disabled={!folder || !name.trim()}>Save</button></div>
+            {mode === "drive" && (
+              <>
+                <label className="field">Folder
+                  <select value={folder} onChange={(e) => setFolder(e.target.value)} disabled={!dest}>
+                    {!dest && <option>Loading folders…</option>}
+                    {dest?.folders.map((f) => <option key={f.id} value={f.id}>{f.path}{f.id === dest.suggested?.id ? " (suggested)" : ""}</option>)}
+                  </select>
+                </label>
+                {plan.caption && <label className="check"><input type="checkbox" checked={addCaption} onChange={(e) => setAddCaption(e.target.checked)} /> Add the caption to this folder&apos;s captions doc</label>}
+              </>
+            )}
+            <p className="hint">The video plays through once while it&apos;s made ({Math.round(planDuration(plan))}s). Keep this tab open.</p>
+            <div className="row">
+              <button className="btn ghost" onClick={onClose}>Cancel</button>
+              <button className="btn" onClick={go} disabled={(mode === "drive" && !folder) || !name.trim()}>{mode === "drive" ? "Save" : "Make video"}</button>
+            </div>
           </>
         )}
-        {(stage === "render" || stage === "upload") && (
+        {busy && (
           <>
             <p>{stage === "render" ? "Making the video…" : "Uploading to Drive…"}</p>
             <div className="bar"><i style={{ width: `${Math.round(progress * 100)}%` }} /></div>
@@ -377,7 +416,10 @@ function SaveDialog({ plan, comp, onClose }: { plan: EditPlan; comp: Composer; o
         {(stage === "done" || stage === "error") && (
           <>
             <p style={{ color: stage === "error" ? "var(--danger)" : undefined }}>{msg}</p>
-            <div className="row"><button className="btn" onClick={onClose}>Close</button></div>
+            <div className="row">
+              {video && <button className="btn ghost" onClick={() => downloadVideo(video.blob, video.filename)}>Download to device</button>}
+              <button className="btn" onClick={onClose}>Close</button>
+            </div>
           </>
         )}
       </div>

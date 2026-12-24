@@ -318,3 +318,5 @@ h1, h2, h3 { font-family: var(--display); color: var(--deep); margin: 0; letter-
 .pc-steps li { font-size: 13px; color: var(--soft); padding-left: 20px; position: relative; }
 .pc-steps li::before { content: "✓"; position: absolute; left: 2px; color: var(--pink); font-weight: 800; }
 .retry-btn { align-self: flex-start; }
+.save-row { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
+.dialog .row { flex-wrap: wrap; }
