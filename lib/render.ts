@@ -1,6 +1,6 @@
 "use client";
 // Plays and renders an edit plan on a <canvas>: video clips and photos, text layers,
-// filters, fades and sound. Export records the canvas in real time into an MP4 (or WebM).
+// filters, fades and sound. Export builds the file frame by frame (WebCodecs via mediabunny).
 import { FORMAT_SIZE, planDuration, type Clip, type EditPlan, type TextLayer } from "./edit";
 import { cssFamily, fontByKey } from "./fonts";
 
@@ -36,6 +36,8 @@ export class Composer {
   private lastJump = 0;
   private track: (MediaStreamTrack & { requestFrame?: () => void }) | null = null;
   private drewFrame = false;
+  private rendering = false; // frame-by-frame export in progress: the live loop stays out of the way
+  private offline: { img: CanvasImageSource; w: number; h: number } | null = null;
   private lastTs = 0;
   private active = -1;
   private audio?: { ctx: AudioContext; master: GainNode; rec: MediaStreamAudioDestinationNode; gains: Map<MediaEl | HTMLAudioElement, GainNode> };
@@ -240,7 +242,7 @@ export class Composer {
   }
 
   private tick(ts: number) {
-    if (!this.plan) return;
+    if (!this.plan || this.rendering) return;
     if (this.playing) {
       const dt = this.lastTs ? Math.min(0.25, (ts - this.lastTs) / 1000) : 0;
       this.lastTs = ts;
@@ -296,10 +298,12 @@ export class Composer {
       const { i, off, local } = this.locate(this.t);
       const clip = p.clips[i];
       const el = clip && this.els.get(this.key(clip));
-      if (el) {
-        const ready = el instanceof HTMLVideoElement ? el.readyState >= 2 : el.complete && el.naturalWidth > 0;
-        const iw = el instanceof HTMLVideoElement ? el.videoWidth : el.naturalWidth;
-        const ih = el instanceof HTMLVideoElement ? el.videoHeight : el.naturalHeight;
+      const off_ = this.rendering && clip?.kind === "video" ? this.offline : null;
+      if (el || off_) {
+        let ready: boolean, iw: number, ih: number, img: CanvasImageSource;
+        if (off_) { ready = true; iw = off_.w; ih = off_.h; img = off_.img; }
+        else if (el instanceof HTMLVideoElement) { ready = el.readyState >= 2; iw = el.videoWidth; ih = el.videoHeight; img = el; }
+        else { const im = el as HTMLImageElement; ready = im.complete && im.naturalWidth > 0; iw = im.naturalWidth; ih = im.naturalHeight; img = im; }
         if (ready && iw && ih) {
           const len = clip.end - clip.start;
           const into = this.t - off;
@@ -313,7 +317,7 @@ export class Composer {
             if (i < p.clips.length - 1 && len - into < edge) alpha = Math.min(alpha, (len - into) / edge);
           }
           ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
-          ctx.drawImage(el, (W - iw * s) / 2, (H - ih * s) / 2, iw * s, ih * s);
+          ctx.drawImage(img, (W - iw * s) / 2, (H - ih * s) / 2, iw * s, ih * s);
           this.drewFrame = true;
           ctx.globalAlpha = 1;
           ctx.filter = "none";
@@ -403,8 +407,204 @@ export class Composer {
     ctx.restore();
   }
 
-  /** Records the whole edit in real time. Resolves with the video file. */
+  /**
+   * Builds the video file frame by frame: each source frame is decoded at its exact time,
+   * drawn with the text, and encoded straight into an MP4. Nothing depends on live playback,
+   * so there's no stutter or black frames. Falls back to live recording only if this browser
+   * can't encode video this way.
+   */
   async export(onProgress?: (f: number) => void): Promise<{ blob: Blob; ext: string; mime: string }> {
+    if (!this.plan) throw new Error("Nothing to export");
+    const mb = await import("mediabunny");
+    const [W, H] = [this.canvas.width, this.canvas.height];
+    const mp4Video = await mb.canEncodeVideo("avc", { width: W, height: H, bitrate: 12e6 });
+    const aac = mp4Video && (await mb.canEncodeAudio("aac", { numberOfChannels: 2, sampleRate: 48000, bitrate: 192e3 }));
+    const opusMp4 = mp4Video && !aac && (await mb.canEncodeAudio("opus", { numberOfChannels: 2, sampleRate: 48000, bitrate: 192e3 }));
+    const webm = !mp4Video && (await mb.canEncodeVideo("vp9", { width: W, height: H, bitrate: 12e6 })) && (await mb.canEncodeAudio("opus"));
+    if (!mp4Video && !webm) return this.exportLive(onProgress);
+    return this.exportFrames(mb, { video: mp4Video ? "avc" : "vp9", audio: aac ? "aac" : opusMp4 || webm ? "opus" : null, mp4: !!mp4Video }, onProgress);
+  }
+
+  private async exportFrames(
+    mb: typeof import("mediabunny"),
+    codecs: { video: "avc" | "vp9"; audio: "aac" | "opus" | null; mp4: boolean },
+    onProgress?: (f: number) => void,
+  ): Promise<{ blob: Blob; ext: string; mime: string }> {
+    const plan = this.plan!;
+    const FPS = 30;
+    const W = this.canvas.width, H = this.canvas.height;
+    const total = Math.max(1, Math.round(planDuration(plan) * FPS));
+    const dur = total / FPS;
+    this.pause();
+
+    // Open every video clip for frame-accurate decoding.
+    const inputs: { dispose(): void }[] = [];
+    const open = new Map<string, Promise<{ input: import("mediabunny").Input; video: import("mediabunny").InputVideoTrack | null; audio: import("mediabunny").InputAudioTrack | null }>>();
+    const openFile = (fileId: string) => {
+      let job = open.get(fileId);
+      if (!job) {
+        job = (async () => {
+          const blobUrl = this.blobs.get(fileId);
+          const source = blobUrl ? new mb.BlobSource(await (await fetch(blobUrl)).blob()) : new mb.UrlSource(src(fileId));
+          const input = new mb.Input({ source, formats: mb.ALL_FORMATS });
+          inputs.push(input);
+          return { input, video: await input.getPrimaryVideoTrack(), audio: await input.getPrimaryAudioTrack() };
+        })();
+        open.set(fileId, job);
+      }
+      return job;
+    };
+    try {
+      // Check every clip can be decoded before starting.
+      const bad: string[] = [];
+      for (const c of plan.clips) {
+        if (c.kind !== "video") continue;
+        try {
+          const f = await openFile(c.fileId);
+          if (!f.video || !(await f.video.canDecode())) bad.push(c.name || "a clip");
+        } catch { bad.push(c.name || "a clip"); }
+      }
+      if (bad.length) throw new Error(`${[...new Set(bad)].join(", ")} can't be read in this browser (often iPhone HEVC video). Try Safari or Chrome on a Mac, or swap that clip.`);
+      await Promise.all(plan.clips.map((c, i) => (c.kind === "photo" ? this.waitReady(i, c) : null)));
+
+      const output = new mb.Output({
+        format: codecs.mp4 ? new mb.Mp4OutputFormat({ fastStart: "in-memory" }) : new mb.WebMOutputFormat(),
+        target: new mb.BufferTarget(),
+      });
+      const videoSrc = new mb.CanvasSource(this.canvas, { codec: codecs.video, bitrate: 12e6, keyFrameInterval: 2 });
+      output.addVideoTrack(videoSrc, { frameRate: FPS });
+      const audioSrc = codecs.audio ? new mb.AudioBufferSource({ codec: codecs.audio, bitrate: 192e3 }) : null;
+      if (audioSrc) output.addAudioTrack(audioSrc);
+      await output.start();
+
+      // Sound first (about 10% of the work): mix clip sound and music offline, exactly in sync.
+      if (audioSrc) {
+        const mixed = await this.mixAudio(openFile, dur);
+        await audioSrc.add(mixed);
+        audioSrc.close();
+      }
+      onProgress?.(0.08);
+
+      // Pictures: walk through the edit one frame at a time.
+      this.rendering = true;
+      this.drewFrame = false;
+      let n = 0;
+      let off = 0;
+      for (let i = 0; i < plan.clips.length && n < total; i++) {
+        const c = plan.clips[i];
+        const len = c.end - c.start;
+        const last = i === plan.clips.length - 1;
+        const endFrame = last ? total : Math.min(total, Math.round((off + len) * FPS));
+        const frames: number[] = [];
+        for (let k = n; k < endFrame; k++) frames.push(k);
+        if (c.kind === "video") {
+          const f = await openFile(c.fileId);
+          const track = f.video!;
+          const first = await track.getFirstTimestamp();
+          const iw = track.displayWidth, ih = track.displayHeight;
+          const s = Math.min(1, Math.max(W / iw, H / ih) * 1.1); // decode near output size (room for the slow zoom)
+          const sink = new mb.CanvasSink(track, { width: Math.round(iw * s), height: Math.round(ih * s), fit: "fill", poolSize: 2 });
+          const times = frames.map((k) => Math.max(first, Math.min(c.end, c.start + (k / FPS - off)) + first));
+          let j = 0;
+          for await (const wc of sink.canvasesAtTimestamps(times)) {
+            const k = frames[j++];
+            if (wc) this.offline = { img: wc.canvas, w: wc.canvas.width, h: wc.canvas.height };
+            this.t = k / FPS;
+            this.draw();
+            await videoSrc.add(k / FPS, 1 / FPS);
+            onProgress?.(0.08 + 0.9 * ((k + 1) / total));
+          }
+          // If the clip ran out early, hold its last frame for the rest of its slot.
+          for (; j < frames.length; j++) {
+            const k = frames[j];
+            this.t = k / FPS;
+            this.draw();
+            await videoSrc.add(k / FPS, 1 / FPS);
+          }
+        } else {
+          for (const k of frames) {
+            this.t = k / FPS;
+            this.draw();
+            await videoSrc.add(k / FPS, 1 / FPS);
+            onProgress?.(0.08 + 0.9 * ((k + 1) / total));
+          }
+        }
+        n = endFrame;
+        off += len;
+      }
+      videoSrc.close();
+      await output.finalize();
+      const buf = (output.target as import("mediabunny").BufferTarget).buffer!;
+      const mime = codecs.mp4 ? "video/mp4" : "video/webm";
+      onProgress?.(1);
+      return { blob: new Blob([buf], { type: mime }), ext: codecs.mp4 ? "mp4" : "webm", mime };
+    } finally {
+      this.rendering = false;
+      this.offline = null;
+      for (const inp of inputs) try { inp.dispose(); } catch { /* ignore */ }
+      this.seek(0);
+    }
+  }
+
+  /** Mixes the clips' own sound and the music into one track, exactly as long as the video. */
+  private async mixAudio(
+    openFile: (id: string) => Promise<{ audio: import("mediabunny").InputAudioTrack | null }>,
+    dur: number,
+  ): Promise<AudioBuffer> {
+    const plan = this.plan!;
+    const rate = 48000;
+    const ctx = new OfflineAudioContext(2, Math.max(1, Math.ceil(dur * rate)), rate);
+    const mb = await import("mediabunny");
+    const a = plan.audio;
+    if (a.original && a.originalVolume > 0) {
+      const gain = ctx.createGain();
+      gain.gain.value = a.originalVolume;
+      gain.connect(ctx.destination);
+      let off = 0;
+      for (const c of plan.clips) {
+        const len = c.end - c.start;
+        if (c.kind === "video") {
+          try {
+            const f = await openFile(c.fileId);
+            if (f.audio && (await f.audio.canDecode())) {
+              const first = await f.audio.getFirstTimestamp();
+              const sink = new mb.AudioBufferSink(f.audio);
+              for await (const wb of sink.buffers(c.start + first, c.end + first)) {
+                const at = wb.timestamp - first - c.start; // where this piece sits inside the clip
+                const skip = Math.max(0, -at);
+                const play = Math.min(wb.duration - skip, len - Math.max(0, at));
+                if (play <= 0) continue;
+                const node = ctx.createBufferSource();
+                node.buffer = wb.buffer;
+                node.connect(gain);
+                node.start(off + Math.max(0, at), skip, play);
+              }
+            }
+          } catch { /* clip without readable sound: leave it silent */ }
+        }
+        off += len;
+      }
+    }
+    if (a.musicFileId && a.musicVolume > 0) {
+      try {
+        const data = await (await fetch(src(a.musicFileId))).arrayBuffer();
+        const music = await ctx.decodeAudioData(data);
+        const gain = ctx.createGain();
+        gain.gain.value = a.musicVolume;
+        gain.gain.setValueAtTime(a.musicVolume, Math.max(0, dur - 0.6));
+        gain.gain.linearRampToValueAtTime(0, dur); // soft ending
+        gain.connect(ctx.destination);
+        const node = ctx.createBufferSource();
+        node.buffer = music;
+        node.connect(gain);
+        node.start(0, Math.min(a.musicStart || 0, Math.max(0, music.duration - 0.1)));
+      } catch { /* music couldn't be read: carry on without it */ }
+    }
+    return ctx.startRendering();
+  }
+
+  /** Older method: records the edit while it plays in real time. Used only when the browser can't encode frame by frame. */
+  async exportLive(onProgress?: (f: number) => void): Promise<{ blob: Blob; ext: string; mime: string }> {
     if (!this.plan) throw new Error("Nothing to export");
     const a = this.ensureAudio();
     if (a.ctx.state === "suspended") await a.ctx.resume();

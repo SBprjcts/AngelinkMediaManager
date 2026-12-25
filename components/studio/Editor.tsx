@@ -425,7 +425,7 @@ function SaveDialog({ mode, plan, comp, onClose }: { mode: "drive" | "device"; p
         )}
         {busy && (
           <>
-            <p>{stage === "prepare" ? `Getting clips ready… ${prep.d} of ${prep.n}` : stage === "render" ? `Making the video… (takes about ${Math.round(planDuration(plan))}s)` : "Uploading to Drive…"}</p>
+            <p>{stage === "prepare" ? `Getting clips ready… ${prep.d} of ${prep.n}` : stage === "render" ? `Making the video… ${Math.round(progress * 100)}%` : "Uploading to Drive…"}</p>
             <div className="bar"><i style={{ width: `${Math.round(progress * 100)}%` }} /></div>
           </>
         )}
