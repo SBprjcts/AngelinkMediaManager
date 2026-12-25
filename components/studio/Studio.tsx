@@ -266,6 +266,7 @@ export default function Studio() {
         {open ? (
           <>
             <div className="edit-switch">
+              <button className="chip back-chat" onClick={() => setMobileTab("chat")} aria-label="Back to chat">‹ Chat</button>
               <select value={open.id} onChange={(e) => setOpenId(e.target.value)} aria-label="Choose an edit">
                 {edits.map((e) => <option key={e.id} value={e.id}>{e.title}</option>)}
               </select>

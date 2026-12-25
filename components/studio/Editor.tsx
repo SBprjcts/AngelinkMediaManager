@@ -72,31 +72,61 @@ export default function Editor({ plan, onChange }: { plan: EditPlan; onChange: (
     if (c.playing) { c.pause(); setPlaying(false); } else { await c.play(); setPlaying(true); }
   };
 
-  // Drag text on the preview to move it.
+  // On the preview: drag text to move it, pinch with two fingers to resize it, tap the video to play or pause.
   const drag = useRef<{ id: string; dx: number; dy: number } | null>(null);
+  const pts = useRef(new Map<number, { x: number; y: number }>());
+  const pinch = useRef<{ id: string; dist: number; size: number } | null>(null);
+  const tap = useRef<{ x: number; y: number; hit: boolean } | null>(null);
   const toCanvas = (e: React.PointerEvent) => {
     const cv = canvasRef.current!;
     const r = cv.getBoundingClientRect();
     return { x: ((e.clientX - r.left) / r.width) * cv.width, y: ((e.clientY - r.top) / r.height) * cv.height, W: cv.width, H: cv.height };
   };
+  const gap = () => { const [a, b] = [...pts.current.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
   const onDown = (e: React.PointerEvent) => {
+    (e.target as HTMLElement).setPointerCapture(e.pointerId);
+    pts.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pts.current.size === 2) {
+      // Second finger: pinch the selected (or just-grabbed) text.
+      const id = drag.current?.id || sel;
+      const tl = plan.texts.find((x) => x.id === id);
+      drag.current = null;
+      tap.current = null;
+      if (tl) { pinch.current = { id: tl.id, dist: gap(), size: tl.size }; history.current.push(plan); }
+      return;
+    }
     const p = toCanvas(e);
     const id = comp.current!.hitText(p.x, p.y);
+    tap.current = { x: e.clientX, y: e.clientY, hit: !!id };
     if (!id) return;
     const tl = plan.texts.find((x) => x.id === id)!;
     setSel(id);
     setTab("text");
     drag.current = { id, dx: tl.x * p.W - p.x, dy: tl.y * p.H - p.y };
     history.current.push(plan);
-    (e.target as HTMLElement).setPointerCapture(e.pointerId);
   };
   const onMove = (e: React.PointerEvent) => {
+    if (!pts.current.has(e.pointerId)) return;
+    pts.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (tap.current && Math.hypot(e.clientX - tap.current.x, e.clientY - tap.current.y) > 8) tap.current = null;
+    if (pinch.current && pts.current.size === 2) {
+      const { id, dist, size } = pinch.current;
+      const s = Math.round(Math.min(260, Math.max(24, size * (gap() / Math.max(1, dist)))));
+      onChange({ ...plan, texts: plan.texts.map((x) => (x.id === id ? { ...x, size: s } : x)) });
+      return;
+    }
     if (!drag.current) return;
     const p = toCanvas(e);
     const { id, dx, dy } = drag.current;
     onChange({ ...plan, texts: plan.texts.map((x) => (x.id === id ? { ...x, x: r2((p.x + dx) / p.W), y: r2((p.y + dy) / p.H) } : x)) });
   };
-  const onUp = () => { drag.current = null; };
+  const onUp = (e: React.PointerEvent) => {
+    pts.current.delete(e.pointerId);
+    if (pts.current.size < 2) pinch.current = null;
+    if (tap.current && !tap.current.hit && e.type === "pointerup") toggle();
+    tap.current = null;
+    drag.current = null;
+  };
 
   const setClip = (id: string, patch: Partial<Clip>) => change({ ...plan, clips: plan.clips.map((c) => (c.id === id ? { ...c, ...patch } : c)) });
   const moveClip = (i: number, d: number) => {
@@ -113,42 +143,60 @@ export default function Editor({ plan, onChange }: { plan: EditPlan; onChange: (
     setSel(tl.id);
   };
   const selText = plan.texts.find((x) => x.id === sel) || null;
+  // The clip under the playhead, and where in that clip the playhead is.
+  const here = (() => {
+    let off = 0;
+    for (let i = 0; i < plan.clips.length; i++) {
+      const c = plan.clips[i];
+      const len = c.end - c.start;
+      if (t < off + len || i === plan.clips.length - 1) return { i, c, local: r1(Math.min(c.end, c.start + (t - off))) };
+      off += len;
+    }
+    return null;
+  })();
+  const canSplit = !!here && here.local - here.c.start >= 0.3 && here.c.end - here.local >= 0.3;
+  const split = () => {
+    if (!here || !canSplit) return;
+    const { i, c, local } = here;
+    const a = { ...c, end: local };
+    const b = c.kind === "photo" ? { ...c, id: uid(), start: 0, end: r1(c.end - local) } : { ...c, id: uid(), start: local };
+    const clips = [...plan.clips];
+    clips.splice(i, 1, a, b);
+    change({ ...plan, clips });
+  };
+  const trimHere = (which: "start" | "end") => {
+    if (!here) return;
+    const { c, local } = here;
+    if (which === "start" && c.kind === "video" && local <= c.end - 0.3) setClip(c.id, { start: local });
+    if (which === "end" && local >= c.start + 0.3) setClip(c.id, { end: local });
+  };
   const [W, H] = FORMAT_SIZE[plan.format];
 
   return (
     <div className="editor">
+      <div className="ed-toolbar">
+        <button className="btn small ghost" onClick={undo} disabled={!history.current.length}>Undo</button>
+        <button className="btn small ghost" onClick={redo} disabled={!future.current.length}>Redo</button>
+        <span className="ed-spacer" />
+        <button className="btn small ghost save-btn" onClick={() => setSaving("device")}>Download</button>
+        <button className="btn small save-btn" onClick={() => setSaving("drive")}>Save to Drive</button>
+      </div>
       <div className="ed-stage">
-        <div className="ed-canvas-wrap" style={{ aspectRatio: `${W} / ${H}`, width: `min(100%, calc(58dvh * ${W / H}))` }}>
+        <div className="ed-canvas-wrap" style={{ aspectRatio: `${W} / ${H}` }}>
           <canvas ref={canvasRef} className="ed-canvas" onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp} />
         </div>
         <div className="ed-transport">
           <button className="play-btn" onClick={toggle} aria-label={playing ? "Pause" : "Play"}>{playing ? <span className="pause-ico" /> : <IPlay size={18} />}</button>
-          <input type="range" min={0} max={dur || 1} step={0.05} value={Math.min(t, dur)} onChange={(e) => comp.current?.seek(+e.target.value)} aria-label="Position" />
           <span className="time">{fmt(Math.min(t, dur))} / {fmt(dur)}</span>
         </div>
-        <div className="ed-row">
-          <label className="field-inline">Format
-            <select value={plan.format} onChange={(e) => change({ ...plan, format: e.target.value as Format })}>
-              <option value="9:16">9:16 Reels / TikTok</option>
-              <option value="4:5">4:5 Feed</option>
-              <option value="1:1">1:1 Square</option>
-              <option value="16:9">16:9 Wide</option>
-            </select>
-          </label>
-          <div className="ed-undo">
-            <button className="btn small ghost" onClick={undo} disabled={!history.current.length}>Undo</button>
-            <button className="btn small ghost" onClick={redo} disabled={!future.current.length}>Redo</button>
-          </div>
-        </div>
-        <div className="save-row">
-          <button className="btn save-btn" onClick={() => setSaving("drive")}>Save to Drive</button>
-          <button className="btn ghost save-btn" onClick={() => setSaving("device")}>Download</button>
-        </div>
+        <Timeline plan={plan} t={Math.min(t, dur)} dur={dur} sel={sel} active={here?.c.id}
+          onSeek={(x) => comp.current?.seek(x)}
+          onText={(id) => { setSel(id); setTab("text"); }}
+          onClip={() => setTab("clips")} />
       </div>
 
       <div className="ed-panel">
-        <input className="ed-title" value={plan.title} onChange={(e) => onChange({ ...plan, title: e.target.value })} aria-label="Video title" />
-        <div className="views" role="tablist">
+        <div className="views ed-tabs" role="tablist">
           {(["clips", "text", "sound", "caption"] as const).map((k) => (
             <button key={k} role="tab" className="chip" aria-pressed={tab === k} onClick={() => setTab(k)}>{k[0].toUpperCase() + k.slice(1)}</button>
           ))}
@@ -156,10 +204,16 @@ export default function Editor({ plan, onChange }: { plan: EditPlan; onChange: (
 
         {tab === "clips" && (
           <div className="ed-list">
+            <div className="ed-tools" aria-label="At the playhead">
+              <button className="btn small ghost" onClick={split} disabled={!canSplit}>Split here</button>
+              <button className="btn small ghost" onClick={() => trimHere("start")} disabled={!here || here.c.kind !== "video" || here.local > here.c.end - 0.3}>Start here</button>
+              <button className="btn small ghost" onClick={() => trimHere("end")} disabled={!here || here.local < here.c.start + 0.3}>End here</button>
+            </div>
+            <p className="hint">These act on the clip under the playhead ({here ? `clip ${here.i + 1}` : "none"}). Move the playhead on the timeline first.</p>
             {plan.clips.map((c, i) => {
               const max = c.kind === "video" ? durations[c.fileId] || Math.max(c.end + 5, 10) : 15;
               return (
-                <div key={c.id} className="clip-row">
+                <div key={c.id} className={`clip-row${here?.c.id === c.id ? " here" : ""}`}>
                   <img className="clip-thumb" src={`/api/drive/file/${c.fileId}/thumb?s=160`} alt="" />
                   <div className="clip-body">
                     <div className="clip-name" title={c.name}>{i + 1}. {c.name || "Clip"} <small>{r1(c.end - c.start)}s</small></div>
@@ -183,6 +237,14 @@ export default function Editor({ plan, onChange }: { plan: EditPlan; onChange: (
             })}
             <button className="btn ghost small" onClick={() => setPicker("clip")}><IPlus size={15} />Add clip</button>
             <div className="ed-row">
+              <label className="field-inline">Format
+                <select value={plan.format} onChange={(e) => change({ ...plan, format: e.target.value as Format })}>
+                  <option value="9:16">9:16 Reels / TikTok</option>
+                  <option value="4:5">4:5 Feed</option>
+                  <option value="1:1">1:1 Square</option>
+                  <option value="16:9">16:9 Wide</option>
+                </select>
+              </label>
               <label className="field-inline">Transitions
                 <select value={plan.transition} onChange={(e) => change({ ...plan, transition: e.target.value as EditPlan["transition"] })}>
                   <option value="cut">Cut</option><option value="fade">Fade</option>
@@ -208,16 +270,10 @@ export default function Editor({ plan, onChange }: { plan: EditPlan; onChange: (
             {selText ? (
               <div className="text-form">
                 <textarea value={selText.text} onChange={(e) => setText(selText.id, { text: e.target.value })} rows={2} aria-label="Text" />
-                <label className="field">Font
-                  <select value={selText.font} onChange={(e) => setText(selText.id, { font: e.target.value })} style={{ fontFamily: cssFamily(fontByKey(selText.font)) }}>
-                    {FONT_GROUPS.map((g) => (
-                      <optgroup key={g.group} label={g.group}>
-                        {g.fonts.map((f) => <option key={f.key} value={f.key}>{g.group} · {f.label}</option>)}
-                      </optgroup>
-                    ))}
-                  </select>
-                </label>
-                <label className="field">Size <input type="range" min={24} max={220} value={selText.size} onChange={(e) => setText(selText.id, { size: +e.target.value })} /></label>
+                <div className="field">Font
+                  <FontPicker value={selText.font} onPick={(font) => setText(selText.id, { font })} />
+                </div>
+                <label className="field">Size <input type="range" min={24} max={260} value={selText.size} onChange={(e) => setText(selText.id, { size: +e.target.value })} /></label>
                 <div className="field">Colour
                   <div className="swatches">
                     {PINKS.map((c) => <button key={c} className="swatch" style={{ background: c }} aria-label={c} aria-pressed={selText.color === c} onClick={() => setText(selText.id, { color: c })} />)}
@@ -240,7 +296,7 @@ export default function Editor({ plan, onChange }: { plan: EditPlan; onChange: (
                     <option value="none">None</option><option value="pop">Pop</option><option value="fade">Fade</option><option value="slide">Slide up</option>
                   </select>
                 </label>
-                <p className="hint">Drag the text on the video to move it.</p>
+                <p className="hint">Drag text on the video to move it. On a phone, pinch it with two fingers to resize.</p>
                 <button className="btn danger small" onClick={() => { change({ ...plan, texts: plan.texts.filter((x) => x.id !== selText.id) }); setSel(null); }}>Delete text</button>
               </div>
             ) : <p className="hint">Add text, or tap text on the video to edit it.</p>}
@@ -272,6 +328,7 @@ export default function Editor({ plan, onChange }: { plan: EditPlan; onChange: (
 
         {tab === "caption" && (
           <div className="ed-list">
+            <label className="field">Title <input value={plan.title} onChange={(e) => onChange({ ...plan, title: e.target.value })} /></label>
             <textarea className="caption-box" value={plan.caption || ""} onChange={(e) => onChange({ ...plan, caption: e.target.value })} rows={8} placeholder="Caption and hashtags" aria-label="Caption" />
             <label className="field-inline">Platform
               <select value={plan.platform} onChange={(e) => onChange({ ...plan, platform: e.target.value as EditPlan["platform"] })}>
@@ -299,6 +356,69 @@ export default function Editor({ plan, onChange }: { plan: EditPlan; onChange: (
         />
       )}
       {saving && <SaveDialog mode={saving} plan={plan} comp={comp.current!} onClose={() => setSaving(null)} />}
+    </div>
+  );
+}
+
+/** A strip of the clips (sized by length) with the text layers under it. Tap or drag to move the playhead. */
+function Timeline({ plan, t, dur, sel, active, onSeek, onText, onClip }: {
+  plan: EditPlan; t: number; dur: number; sel: string | null; active?: string;
+  onSeek: (t: number) => void; onText: (id: string) => void; onClip: () => void;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const scrub = useRef(false);
+  const at = (e: React.PointerEvent) => {
+    const r = ref.current!.getBoundingClientRect();
+    return Math.max(0, Math.min(dur, ((e.clientX - r.left) / r.width) * dur));
+  };
+  // Put overlapping text bars on separate lanes.
+  const lanes: number[] = [];
+  const bars = [...plan.texts].sort((a, b) => a.start - b.start).map((x) => {
+    let lane = lanes.findIndex((end) => end <= x.start + 0.01);
+    if (lane < 0) { lane = lanes.length; lanes.push(0); }
+    lanes[lane] = x.end;
+    return { x, lane };
+  });
+  const pct = (s: number) => `${(s / (dur || 1)) * 100}%`;
+  return (
+    <div className="tl" ref={ref} style={{ ["--lanes" as string]: Math.max(1, lanes.length) }}
+      onPointerDown={(e) => { scrub.current = true; (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); onSeek(at(e)); }}
+      onPointerMove={(e) => scrub.current && onSeek(at(e))}
+      onPointerUp={() => { scrub.current = false; }} onPointerCancel={() => { scrub.current = false; }}>
+      <div className="tl-clips">
+        {plan.clips.map((c) => (
+          <div key={c.id} className={`tl-clip${active === c.id ? " on" : ""}`} style={{ flexGrow: c.end - c.start, backgroundImage: `url(/api/drive/file/${c.fileId}/thumb?s=160)` }}
+            onClick={onClip} />
+        ))}
+      </div>
+      <div className="tl-texts">
+        {bars.map(({ x, lane }) => (
+          <button key={x.id} className={`tl-text${sel === x.id ? " on" : ""}`} style={{ left: pct(x.start), width: pct(Math.max(0.2, x.end - x.start)), top: `calc(${lane} * 20px)` }}
+            onPointerDown={(e) => { e.stopPropagation(); onText(x.id); onSeek(Math.min(x.end, x.start + 0.3)); }}>{x.text}</button>
+        ))}
+      </div>
+      <div className="tl-head" style={{ left: pct(t) }} />
+    </div>
+  );
+}
+
+/** Fonts shown in their own lettering, grouped by platform. */
+function FontPicker({ value, onPick }: { value: string; onPick: (key: string) => void }) {
+  return (
+    <div className="font-picker">
+      {FONT_GROUPS.map((g) => (
+        <div key={g.group} className="font-group">
+          <small>{g.group}</small>
+          <div className="font-row">
+            {g.fonts.map((f) => (
+              <button key={f.key} className="font-opt" aria-pressed={value === f.key} onClick={() => onPick(f.key)}
+                style={{ fontFamily: cssFamily(f), fontWeight: f.weight, textTransform: f.upper ? "uppercase" : undefined, textShadow: f.glow ? "0 0 6px var(--pink)" : undefined }}>
+                {f.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      ))}
     </div>
   );
 }
@@ -416,7 +536,7 @@ function SaveDialog({ mode, plan, comp, onClose }: { mode: "drive" | "device"; p
                 {plan.caption && <label className="check"><input type="checkbox" checked={addCaption} onChange={(e) => setAddCaption(e.target.checked)} /> Add the caption to this folder&apos;s captions doc</label>}
               </>
             )}
-            <p className="hint">The video is built frame by frame on this device. Keep this tab open until itThe video plays through once while it&apos;s made ({Math.round(planDuration(plan))}s). Keep this tab open.apos;s done.</p>
+            <p className="hint">The video is built frame by frame on this device. Keep this tab open until it&apos;s done.</p>
             <div className="row">
               <button className="btn ghost" onClick={onClose}>Cancel</button>
               <button className="btn" onClick={go} disabled={(mode === "drive" && !folder) || !name.trim()}>{mode === "drive" ? "Save" : "Make video"}</button>

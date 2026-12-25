@@ -36,6 +36,8 @@ export class Composer {
   private lastJump = 0;
   private track: (MediaStreamTrack & { requestFrame?: () => void }) | null = null;
   private drewFrame = false;
+  /** The preview draws at a lower resolution (lighter on phones); exports always use full size. */
+  previewScale = typeof window !== "undefined" && matchMedia("(pointer: coarse)").matches ? 0.5 : 0.75;
   private rendering = false; // frame-by-frame export in progress: the live loop stays out of the way
   private offline: { img: CanvasImageSource; w: number; h: number } | null = null;
   private lastTs = 0;
@@ -67,8 +69,7 @@ export class Composer {
   setPlan(plan: EditPlan) {
     const prevMusic = this.plan?.audio.musicFileId;
     this.plan = plan;
-    const [w, h] = FORMAT_SIZE[plan.format];
-    if (this.canvas.width !== w || this.canvas.height !== h) { this.canvas.width = w; this.canvas.height = h; }
+    this.sizeCanvas(this.previewScale);
     const keep = new Set(plan.clips.map((c) => this.key(c)));
     for (const [k, el] of this.els) if (!keep.has(k)) { if (el instanceof HTMLVideoElement) { el.pause(); el.removeAttribute("src"); el.load(); } this.els.delete(k); }
     for (const c of plan.clips) {
@@ -104,6 +105,13 @@ export class Composer {
     for (const c of plan.clips) if (c.kind === "video") this.prefetch(c.fileId);
     if (this.t > this.duration) this.t = 0;
     if (!this.playing) this.seek(this.t);
+  }
+
+  private sizeCanvas(k: number) {
+    if (!this.plan) return;
+    const [w, h] = FORMAT_SIZE[this.plan.format];
+    const W = Math.round(w * k / 2) * 2, H = Math.round(h * k / 2) * 2;
+    if (this.canvas.width !== W || this.canvas.height !== H) { this.canvas.width = W; this.canvas.height = H; }
   }
 
   /**
@@ -291,6 +299,12 @@ export class Composer {
     const p = this.plan;
     const { ctx, canvas } = this;
     const W = canvas.width, H = canvas.height;
+    // If the clip on screen isn't ready yet, keep the last picture rather than flashing black.
+    if (p && p.clips.length && this.drewFrame && !this.rendering) {
+      const c = p.clips[this.locate(this.t).i];
+      const e = c && this.els.get(this.key(c));
+      if (e instanceof HTMLVideoElement && (e.readyState < 2 || e.seeking) && !e.error) return;
+    }
     ctx.save();
     ctx.fillStyle = "#000";
     ctx.fillRect(0, 0, W, H);
@@ -416,13 +430,24 @@ export class Composer {
   async export(onProgress?: (f: number) => void): Promise<{ blob: Blob; ext: string; mime: string }> {
     if (!this.plan) throw new Error("Nothing to export");
     const mb = await import("mediabunny");
+    this.sizeCanvas(1);
     const [W, H] = [this.canvas.width, this.canvas.height];
     const mp4Video = await mb.canEncodeVideo("avc", { width: W, height: H, bitrate: 12e6 });
-    const aac = mp4Video && (await mb.canEncodeAudio("aac", { numberOfChannels: 2, sampleRate: 48000, bitrate: 192e3 }));
+    const aacCfg = { numberOfChannels: 2, sampleRate: 48000, bitrate: 192e3 };
+    if (mp4Video && !(await mb.canEncodeAudio("aac", aacCfg))) {
+      // Some browsers (e.g. older Safari, Linux) have no built-in AAC encoder: use a bundled one so sound is never lost.
+      try { (await import("@mediabunny/aac-encoder")).registerAacEncoder(); } catch { /* fall through */ }
+    }
+    const aac = mp4Video && (await mb.canEncodeAudio("aac", aacCfg));
     const opusMp4 = mp4Video && !aac && (await mb.canEncodeAudio("opus", { numberOfChannels: 2, sampleRate: 48000, bitrate: 192e3 }));
     const webm = !mp4Video && (await mb.canEncodeVideo("vp9", { width: W, height: H, bitrate: 12e6 })) && (await mb.canEncodeAudio("opus"));
-    if (!mp4Video && !webm) return this.exportLive(onProgress);
-    return this.exportFrames(mb, { video: mp4Video ? "avc" : "vp9", audio: aac ? "aac" : opusMp4 || webm ? "opus" : null, mp4: !!mp4Video }, onProgress);
+    try {
+      if (!mp4Video && !webm) return await this.exportLive(onProgress);
+      return await this.exportFrames(mb, { video: mp4Video ? "avc" : "vp9", audio: aac ? "aac" : opusMp4 || webm ? "opus" : null, mp4: !!mp4Video }, onProgress);
+    } finally {
+      this.sizeCanvas(this.previewScale);
+      this.draw();
+    }
   }
 
   private async exportFrames(
