@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { handler } from "@/lib/api";
-import { readCatalogue, syncCatalogue, writeCatalogue } from "@/lib/catalogue";
+import { cleanSeenTexts, isRawPath, readCatalogue, syncCatalogue, writeCatalogue } from "@/lib/catalogue";
+import { FONT_KEYS } from "@/lib/fonts";
 
 export const maxDuration = 60;
 
@@ -11,7 +12,7 @@ export const GET = handler(async () => {
   const items = Object.values(cat.items);
   return NextResponse.json({
     total: items.filter((i) => i.kind === "video" || i.kind === "photo").length,
-    pending: pending.map((id) => ({ id, kind: cat.items[id].kind, name: cat.items[id].name, durationSec: cat.items[id].durationSec })),
+    pending: pending.map((id) => ({ id, kind: cat.items[id].kind, name: cat.items[id].name, durationSec: cat.items[id].durationSec, raw: isRawPath(cat.items[id].path) })),
     described: items.filter((i) => i.description).length,
     folders,
   });
@@ -19,7 +20,7 @@ export const GET = handler(async () => {
 
 // Saves AI descriptions: { updates: { [fileId]: { description, tags } } }
 export const POST = handler(async (req: NextRequest) => {
-  const { updates } = (await req.json()) as { updates: Record<string, { description: string; tags?: string[]; moments?: { t: number; d: string }[]; durationSec?: number }> };
+  const { updates } = (await req.json()) as { updates: Record<string, { description: string; tags?: string[]; moments?: { t: number; d: string }[]; durationSec?: number; texts?: unknown; textRead?: boolean }> };
   const { cat, fileId } = await readCatalogue();
   for (const [id, u] of Object.entries(updates || {})) {
     if (!cat.items[id]) continue;
@@ -33,6 +34,7 @@ export const POST = handler(async (req: NextRequest) => {
       ...(moments ? { moments } : {}),
       ...(u.durationSec && !cat.items[id].durationSec ? { durationSec: Math.round(u.durationSec * 10) / 10 } : {}),
       detail: 2,
+      ...(u.textRead ? { texts: cleanSeenTexts(u.texts, FONT_KEYS), textRead: true } : {}),
     };
   }
   await writeCatalogue(cat, fileId);

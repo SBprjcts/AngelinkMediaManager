@@ -3,7 +3,7 @@ import { handler } from "@/lib/api";
 import { catalogueSummary, readCatalogue, syncCatalogue, writeCatalogue, type Catalogue, type CatalogueItem } from "@/lib/catalogue";
 import { exportDocText, getFile, driveFetch } from "@/lib/drive";
 import { getAccessToken } from "@/lib/session";
-import { generate, FAST_MODEL, textOf, GeminiError, type Content, type FunctionDecl, type Part } from "@/lib/gemini";
+import { generate, CHAT_MODEL, FAST_MODEL, textOf, GeminiError, type Content, type FunctionDecl, type Part } from "@/lib/gemini";
 import { normalizePlan, planDuration, type EditPlan } from "@/lib/edit";
 import { fontListForAI } from "@/lib/fonts";
 
@@ -136,6 +136,7 @@ How you work:
 - Always use real file ids from the catalogue or search_media. Never invent ids.
 - Clips (videos and photos placed in an edit) come from the raw footage folder (the folder with "Raw" in its name). Every other folder is for reference (style, voice, what's already posted) or is where finished content is saved: study it, don't cut from it. The one exception: if the user explicitly asks to use clips from another folder (e.g. "remix my posted TikToks", "use the graphics"), set use_non_raw: true in that plan.
 - Text: never let two text layers be on screen at the same time in the same place. Prefer one text at a time (hook, then each beat, then the call to action, each replacing the last). If two must show together, put them in different zones (e.g. y 0.2 and y 0.7). Keep each text short (max ~8 words).
+- Finished and reference videos list their "on-screen text" in the catalogue: exact wording (with emojis), font key, colours, box, outline, size, position, timing and animation. When the user asks for a style like an existing video, copy those text settings exactly (same font key, colour, box, outline, size, position, animation and timing rhythm) and write new wording in the same voice, length and emoji habits: if the reference uses emojis, use real emoji characters in the same spots; if it doesn't, don't add any. If a reference has no on-screen text listed, use analyze_style on it first.
 - Longer raw videos list timestamped "moments" in the catalogue: cut around those times (e.g. a moment at 0:31 → start 30.5, end 33). Use look_at to find the best moments (with timestamps) before cutting raw footage when descriptions aren't enough; use analyze_style on finished or reference videos before matching a style; read the captions docs to match the voice.
 - Build videos with create_edit (one call per video). When asked for several, vary hooks, clip order, text and pacing. Typical Reels/TikToks: 7-20 s total (never over 60 s unless asked), first text hook within 0.5 s, each clip 1-4 s (max 15 s), 9:16. start/end are seconds inside the source clip and must be within its length from the catalogue. Keep text inside the safe area (y 0.12-0.8).
 - Change videos with update_edit. The user may also have tweaked edits by hand; the current versions are below. Keep their manual changes unless asked otherwise.
@@ -267,8 +268,13 @@ export const POST = handler(async (req: NextRequest) => {
           const parts = await mediaParts(ids.map((id) => cat.items[id]));
           const ask = name === "look_at"
             ? `Answer precisely, with timestamps in seconds where useful: ${args.question}`
-            : `Describe the editing style of these videos as a reusable recipe: total length, number of cuts and average shot length, hook (first 1-2 s), on-screen text (exact wording examples, font look, size, colour, background box/outline, position, timing, animation), colour tone/filter, transitions, camera moves/zooms, music type and energy, structure beat by beat, end card/call to action. Be specific and concise.`;
-          const answer = await generate({ model: FAST_MODEL(), temperature: 0.3, contents: [{ role: "user", parts: [...parts, { text: ask }] }] });
+            : `Describe the editing style of these videos as a reusable recipe: total length, number of cuts and average shot length, hook (first 1-2 s), colour tone/filter, transitions, camera moves/zooms, music type and energy, structure beat by beat, end card/call to action.
+Then list EVERY on-screen text overlay added in editing (not text printed on products) as lines like:
+"<exact wording, same capitals and line breaks, with each emoji copied as the real emoji character>" | font: <closest font key from the list below, judged by letter shapes> | colour #rrggbb | box #rrggbb or none | outline yes/no | size <px if 1080 wide> | position x,y (0-1) | <start>-<end>s | anim pop/fade/slide/none
+Fonts:
+${fontListForAI()}
+Be specific and concise.`;
+          const answer = await generate({ model: name === "analyze_style" ? CHAT_MODEL() : FAST_MODEL(), temperature: 0.2, contents: [{ role: "user", parts: [...parts, { text: ask }] }] });
           result = { answer: textOf(answer) };
         } else if (name === "create_edit") {
           const asked = ((args.plan?.clips || []) as { fileId: string }[]).map((c) => c.fileId);

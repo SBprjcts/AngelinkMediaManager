@@ -714,7 +714,7 @@ function isLight(hex: string) {
  * Grabs frames from a Drive video for the AI catalogue. Short videos (20 s or less) get 4 frames;
  * longer ones get one about every 4 seconds (up to 16), each with its time in seconds.
  */
-export async function sampleFrames(fileId: string): Promise<{ frames: string[]; times: number[]; duration?: number }> {
+export async function sampleFrames(fileId: string, opts: { sharp?: boolean } = {}): Promise<{ frames: string[]; times: number[]; duration?: number }> {
   const v = document.createElement("video");
   v.muted = true;
   v.playsInline = true;
@@ -728,8 +728,9 @@ export async function sampleFrames(fileId: string): Promise<{ frames: string[]; 
   });
   const duration = isFinite(v.duration) && v.duration > 0 ? v.duration : undefined;
   const dur = duration || 1;
-  const count = dur > 20 ? Math.min(16, Math.ceil(dur / 4)) : 4;
-  const size = count > 4 ? 384 : 512;
+  // Sharp mode (finished videos, to read fonts and on-screen text): bigger frames, more often.
+  const count = opts.sharp ? Math.max(6, Math.min(12, Math.ceil(dur / 2.5))) : dur > 20 ? Math.min(16, Math.ceil(dur / 4)) : 4;
+  const size = opts.sharp ? 720 : count > 4 ? 384 : 512;
   const c = document.createElement("canvas");
   const frames: string[] = [];
   const times: number[] = [];
@@ -744,7 +745,7 @@ export async function sampleFrames(fileId: string): Promise<{ frames: string[]; 
     c.width = Math.round((v.videoWidth || size) * s);
     c.height = Math.round((v.videoHeight || size) * s);
     c.getContext("2d")!.drawImage(v, 0, 0, c.width, c.height);
-    frames.push(c.toDataURL("image/jpeg", 0.7));
+    frames.push(c.toDataURL("image/jpeg", opts.sharp ? 0.82 : 0.7));
     times.push(Math.round(t * 10) / 10);
   }
   v.removeAttribute("src");

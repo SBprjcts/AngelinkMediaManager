@@ -7,7 +7,7 @@ import Editor from "./Editor";
 import { ISpark, IVideo, IClose, IRefresh } from "../icons";
 
 type Msg = { role: "user" | "assistant"; text: string; edits?: string[]; error?: boolean };
-type CatStatus = { total: number; described: number; pending: { id: string; kind: string; name: string }[] } | null;
+type CatStatus = { total: number; described: number; pending: { id: string; kind: string; name: string; raw?: boolean }[] } | null;
 
 const STORE = "amm-studio-v1";
 const SUGGESTIONS = [
@@ -62,7 +62,7 @@ export default function Studio() {
   async function learn() {
     if (!cat?.pending.length || learning) return;
     const list = cat.pending;
-    let updates: Record<string, { description: string; tags: string[]; moments?: { t: number; d: string }[]; durationSec?: number }> = {};
+    let updates: Record<string, { description: string; tags: string[]; moments?: { t: number; d: string }[]; durationSec?: number; texts?: unknown; textRead?: boolean }> = {};
     const flush = async () => {
       if (!Object.keys(updates).length) return;
       await fetch("/api/catalogue", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ updates }) });
@@ -73,10 +73,11 @@ export default function Studio() {
       const item = list[i];
       let sample: { frames?: string[]; times?: number[]; duration?: number } = {};
       if (item.kind === "video") {
-        try { sample = await sampleFrames(item.id); } catch { sample = {}; }
+        try { sample = await sampleFrames(item.id, { sharp: item.raw === false }); } catch { sample = {}; }
       }
+      const readText = item.raw === false;
       for (let attempt = 0; attempt < 4; attempt++) {
-        const r = await fetch("/api/catalogue/describe", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ fileId: item.id, ...sample }) });
+        const r = await fetch("/api/catalogue/describe", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ fileId: item.id, ...sample, readText }) });
         if (r.ok) { updates[item.id] = await r.json(); break; }
         if (r.status === 429) { setLearning({ done: i, total: list.length, note: "Waiting for Gemini's free limit…" }); await new Promise((res) => setTimeout(res, 20000)); continue; }
         const j = await r.json().catch(() => ({}));

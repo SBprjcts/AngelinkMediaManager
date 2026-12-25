@@ -23,6 +23,8 @@ export type CatalogueItem = {
   tags?: string[];
   moments?: { t: number; d: string }[]; // timestamped moments for longer videos
   detail?: number; // 2 = studied with timestamps (or short enough not to need them)
+  texts?: SeenText[]; // on-screen text read from finished/reference videos and posts
+  textRead?: boolean; // true once the on-screen text pass has run
 };
 export type Catalogue = { version: 1; updated: string; items: Record<string, CatalogueItem>; folders?: { id: string; name: string; path: string }[] };
 
@@ -112,13 +114,48 @@ export async function syncCatalogue() {
   }
   // Needs (re)studying: anything without a description, plus videos that are long or of unknown
   // length and haven't had the timestamped pass yet.
+  // Finished/reference content (anything outside the raw folder) also gets its on-screen text read.
   const needs = (i: CatalogueItem) =>
     (i.kind === "video" || i.kind === "photo") &&
-    (!i.description || (i.kind === "video" && (i.detail || 0) < 2 && (!i.durationSec || i.durationSec > 20)));
+    (!i.description ||
+      (i.kind === "video" && (i.detail || 0) < 2 && (!i.durationSec || i.durationSec > 20)) ||
+      (!isRawPath(i.path) && !i.textRead));
   const pending = Object.values(items).filter(needs).map((i) => i.id);
   const folders = all.filter((f) => f.mimeType === FOLDER).map((f) => ({ id: f.id, name: f.name, path: pathOf(f) === "(top)" ? f.name : `${pathOf(f)}/${f.name}` }));
   const next: Catalogue = { version: 1, updated: cat.updated, items, folders };
   return { cat: next, fileId, pending, folders };
+}
+
+/** One piece of on-screen text as seen in a finished video, in the editor's own terms. */
+export type SeenText = { text: string; font: string; color: string; bg: string | null; outline: boolean; size: number; x: number; y: number; start?: number; end?: number; anim?: string };
+
+export const isRawPath = (path: string) => /raw/i.test(path || "");
+
+const hex = (v: unknown) => (typeof v === "string" && /^#[0-9a-f]{6}$/i.test(v.trim()) ? v.trim().toLowerCase() : null);
+const num = (v: unknown, lo: number, hi: number, d: number) => (typeof v === "number" && isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d);
+
+/** Cleans the AI's reading of on-screen text into safe editor values. */
+export function cleanSeenTexts(raw: unknown, fontKeys: string[]): SeenText[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.slice(0, 12).flatMap((r) => {
+    const o = (r || {}) as Record<string, unknown>;
+    const text = String(o.text || "").slice(0, 160).trim();
+    if (!text) return [];
+    const font = fontKeys.includes(String(o.font)) ? String(o.font) : fontKeys[0];
+    const t: SeenText = {
+      text, font,
+      color: hex(o.color) || "#ffffff",
+      bg: hex(o.bg),
+      outline: !!o.outline,
+      size: Math.round(num(o.size, 24, 260, 80)),
+      x: Math.round(num(o.x, 0, 1, 0.5) * 100) / 100,
+      y: Math.round(num(o.y, 0, 1, 0.3) * 100) / 100,
+    };
+    if (typeof o.start === "number") t.start = Math.round(num(o.start, 0, 600, 0) * 10) / 10;
+    if (typeof o.end === "number") t.end = Math.round(num(o.end, 0, 600, 0) * 10) / 10;
+    if (["none", "pop", "fade", "slide"].includes(String(o.anim))) t.anim = String(o.anim);
+    return [t];
+  });
 }
 
 const fmtT = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
@@ -136,6 +173,9 @@ export function catalogueSummary(cat: Catalogue, folders: { path: string }[]) {
       i.width && i.height ? `${i.width}x${i.height}` : "",
       i.description ? `“${i.description}”` : "",
       i.moments?.length ? `moments: ${i.moments.slice(0, 12).map((m) => `${fmtT(m.t)} ${m.d}`).join("; ")}` : "",
+      i.texts?.length
+        ? `on-screen text: ${i.texts.slice(0, 6).map((x) => `"${x.text}" [${x.font} ${x.color}${x.bg ? ` box ${x.bg}` : ""}${x.outline ? " outline" : ""} ${x.size}px x${x.x} y${x.y}${x.start != null ? ` ${x.start}-${x.end ?? "?"}s` : ""}${x.anim ? ` ${x.anim}` : ""}]`).join("; ")}`
+        : "",
     ].filter(Boolean).join(" | "),
   );
   return `FOLDERS:\n${folders.map((f) => "- " + f.path).join("\n")}\n\nFILES (newest first; id | kind | path | uploaded | length | size | description):\n${lines.join("\n")}`;
