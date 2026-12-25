@@ -416,7 +416,7 @@ function SaveDialog({ mode, plan, comp, onClose }: { mode: "drive" | "device"; p
                 {plan.caption && <label className="check"><input type="checkbox" checked={addCaption} onChange={(e) => setAddCaption(e.target.checked)} /> Add the caption to this folder&apos;s captions doc</label>}
               </>
             )}
-            <p className="hint">The video plays through once while it&apos;s made ({Math.round(planDuration(plan))}s). Keep this tab open.</p>
+            <p className="hint">The video is built frame by frame on this device. Keep this tab open until itThe video plays through once while it&apos;s made ({Math.round(planDuration(plan))}s). Keep this tab open.apos;s done.</p>
             <div className="row">
               <button className="btn ghost" onClick={onClose}>Cancel</button>
               <button className="btn" onClick={go} disabled={(mode === "drive" && !folder) || !name.trim()}>{mode === "drive" ? "Save" : "Make video"}</button>
