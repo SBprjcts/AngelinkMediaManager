@@ -20,6 +20,13 @@ export default function Editor({ plan, onChange }: { plan: EditPlan; onChange: (
   const [picker, setPicker] = useState<null | "clip" | "music">(null);
   const [saving, setSaving] = useState<null | "drive" | "device">(null);
   const [durations, setDurations] = useState<Record<string, number>>({});
+  const [, setBoxTick] = useState(0);
+  const [big, setBig] = useState(false); // large preview
+  const [showCaption, setShowCaption] = useState(false);
+  const [showSafe, setShowSafe] = useState(false);
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const textRef = useRef<HTMLTextAreaElement>(null);
+  const lastTap = useRef<{ id: string; at: number } | null>(null);
   const history = useRef<EditPlan[]>([]);
   const future = useRef<EditPlan[]>([]);
   const dur = planDuration(plan);
@@ -32,6 +39,7 @@ export default function Editor({ plan, onChange }: { plan: EditPlan; onChange: (
     const c = new Composer(canvasRef.current!);
     c.onTime = setT;
     c.onEnd = () => setPlaying(false);
+    c.onBoxes = () => setBoxTick((n) => n + 1);
     comp.current = c;
     return () => c.destroy();
   }, []);
@@ -57,11 +65,26 @@ export default function Editor({ plan, onChange }: { plan: EditPlan; onChange: (
     if (fixed.some((c, i) => c !== plan.clips[i])) onChange({ ...plan, clips: fixed });
   }, [durations]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Draw the preview at a resolution that matches how big it is on screen (sharp text, light on phones).
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => {
+      const [, fullH] = FORMAT_SIZE[plan.format];
+      const k = Math.min(1, Math.max(0.35, (el.clientHeight * Math.min(3, devicePixelRatio || 1)) / fullH));
+      comp.current?.setPreviewScale(Math.round(k * 20) / 20);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [plan.format]);
+
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement)?.closest("input,textarea,select")) return;
       if ((e.metaKey || e.ctrlKey) && e.key === "z") { e.preventDefault(); e.shiftKey ? redo() : undo(); }
       if (e.key === " ") { e.preventDefault(); toggle(); }
+      if (e.key === "Escape") setBig(false);
+      if ((e.key === "Delete" || e.key === "Backspace") && sel) { e.preventDefault(); removeText(sel); }
     };
     window.addEventListener("keydown", k);
     return () => window.removeEventListener("keydown", k);
@@ -102,6 +125,11 @@ export default function Editor({ plan, onChange }: { plan: EditPlan; onChange: (
     const tl = plan.texts.find((x) => x.id === id)!;
     setSel(id);
     setTab("text");
+    if (lastTap.current?.id === id && Date.now() - lastTap.current.at < 350) {
+      setBig(false);
+      setTimeout(() => { textRef.current?.focus(); textRef.current?.select(); }, 50);
+    }
+    lastTap.current = { id, at: Date.now() };
     drag.current = { id, dx: tl.x * p.W - p.x, dy: tl.y * p.H - p.y };
     history.current.push(plan);
   };
@@ -138,10 +166,53 @@ export default function Editor({ plan, onChange }: { plan: EditPlan; onChange: (
   };
   const setText = (id: string, patch: Partial<TextLayer>) => change({ ...plan, texts: plan.texts.map((x) => (x.id === id ? { ...x, ...patch } : x)) });
   const addText = () => {
-    const tl: TextLayer = { id: uid(), text: "New text", font: DEFAULT_FONT, size: 80, color: "#ffffff", bg: null, outline: false, x: 0.5, y: 0.3, start: r1(t), end: r1(Math.min(dur, t + 3)), anim: "pop" };
+    // New text starts at the playhead, in the style of the selected text if there is one.
+    const base = plan.texts.find((x) => x.id === sel);
+    const start = r1(Math.min(t, Math.max(0, dur - 0.5)));
+    const tl: TextLayer = {
+      ...(base ? { font: base.font, size: base.size, color: base.color, bg: base.bg, outline: base.outline, anim: base.anim, align: base.align, spacing: base.spacing, shadow: base.shadow } : { font: DEFAULT_FONT, size: 80, color: "#ffffff", bg: null, outline: false, anim: "pop" as const }),
+      id: uid(), text: "Your text", x: 0.5, y: 0.4, start, end: r1(Math.min(dur, start + 3)),
+    };
     change({ ...plan, texts: [...plan.texts, tl] });
     setSel(tl.id);
+    setTab("text");
+    comp.current?.seek(Math.min(dur, start + 0.3));
+    setTimeout(() => { textRef.current?.focus(); textRef.current?.select(); }, 60);
   };
+  const removeText = (id: string) => { change({ ...plan, texts: plan.texts.filter((x) => x.id !== id) }); setSel(null); };
+  const duplicateText = (id: string) => {
+    const src0 = plan.texts.find((x) => x.id === id);
+    if (!src0) return;
+    const copy = { ...src0, id: uid(), y: Math.min(0.9, src0.y + 0.08) };
+    change({ ...plan, texts: [...plan.texts, copy] });
+    setSel(copy.id);
+  };
+  // Handles on the selected text: resize and rotate by dragging.
+  const handle = useRef<null | { mode: "size" | "rotate"; id: string; cx: number; cy: number; d0: number; a0: number; size: number; rot: number }>(null);
+  const onHandleDown = (mode: "size" | "rotate", e: React.PointerEvent) => {
+    e.stopPropagation();
+    const tl = plan.texts.find((x) => x.id === sel);
+    const box = (e.currentTarget.parentElement as HTMLElement).getBoundingClientRect();
+    if (!tl) return;
+    (e.target as HTMLElement).setPointerCapture(e.pointerId);
+    const cx = box.left + box.width / 2, cy = box.top + box.height / 2;
+    handle.current = { mode, id: tl.id, cx, cy, d0: Math.max(1, Math.hypot(e.clientX - cx, e.clientY - cy)), a0: Math.atan2(e.clientY - cy, e.clientX - cx), size: tl.size, rot: tl.rotate || 0 };
+    history.current.push(plan);
+  };
+  const onHandleMove = (e: React.PointerEvent) => {
+    const h = handle.current;
+    if (!h) return;
+    if (h.mode === "size") {
+      const s = Math.round(Math.min(260, Math.max(20, h.size * (Math.hypot(e.clientX - h.cx, e.clientY - h.cy) / h.d0))));
+      onChange({ ...plan, texts: plan.texts.map((x) => (x.id === h.id ? { ...x, size: s } : x)) });
+    } else {
+      let deg = h.rot + ((Math.atan2(e.clientY - h.cy, e.clientX - h.cx) - h.a0) * 180) / Math.PI;
+      deg = ((deg + 540) % 360) - 180;
+      if (Math.abs(deg) < 4) deg = 0; // snap straight
+      onChange({ ...plan, texts: plan.texts.map((x) => (x.id === h.id ? { ...x, rotate: Math.round(deg) } : x)) });
+    }
+  };
+  const onHandleUp = () => { handle.current = null; };
   const selText = plan.texts.find((x) => x.id === sel) || null;
   // The clip under the playhead, and where in that clip the playhead is.
   const here = (() => {
@@ -171,27 +242,58 @@ export default function Editor({ plan, onChange }: { plan: EditPlan; onChange: (
     if (which === "end" && local >= c.start + 0.3) setClip(c.id, { end: local });
   };
   const [W, H] = FORMAT_SIZE[plan.format];
+  const selBox = (() => {
+    const cv = canvasRef.current, b = comp.current?.boxes.find((x) => x.id === sel);
+    if (!cv || !b || playing || !selText) return null;
+    const k = cv.clientWidth / cv.width;
+    return { left: b.x * k, top: b.y * k, width: b.w * k, height: b.h * k, rot: selText.rotate || 0 };
+  })();
 
   return (
     <div className="editor">
       <div className="ed-toolbar">
         <button className="btn small ghost" onClick={undo} disabled={!history.current.length}>Undo</button>
         <button className="btn small ghost" onClick={redo} disabled={!future.current.length}>Redo</button>
+        <button className="btn small ghost" onClick={addText}><IPlus size={14} />Text</button>
         <span className="ed-spacer" />
         <button className="btn small ghost save-btn" onClick={() => setSaving("device")}>Download</button>
-        <button className="btn small save-btn" onClick={() => setSaving("drive")}>Save to Drive</button>
+        <button className="btn small save-btn" onClick={() => setSaving("drive")}>Save<span className="wide-only"> to Drive</span></button>
       </div>
-      <div className="ed-stage">
-        <div className="ed-canvas-wrap" style={{ aspectRatio: `${W} / ${H}` }}>
+      <div className={`ed-stage${big ? " big" : ""}`}>
+        <div className="ed-canvas-wrap" ref={wrapRef} style={{ aspectRatio: `${W} / ${H}` }}>
           <canvas ref={canvasRef} className="ed-canvas" onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp} />
+          {showSafe && plan.format === "9:16" && (
+            <div className="safe" aria-hidden>
+              <i className="safe-top" /><i className="safe-right" /><i className="safe-bottom" />
+            </div>
+          )}
+          {showCaption && plan.caption && (
+            <div className="cap-overlay" aria-hidden>
+              <strong>@angelinkjewelry</strong>
+              <span>{plan.caption}</span>
+            </div>
+          )}
+          {selBox && (
+            <div className="sel-box" style={{ left: selBox.left, top: selBox.top, width: selBox.width, height: selBox.height, transform: `rotate(${selBox.rot}deg)` }}>
+              <button className="h h-del" aria-label="Delete text" onPointerDown={(e) => e.stopPropagation()} onClick={() => removeText(sel!)}><IClose size={12} /></button>
+              <span className="h h-rot" aria-label="Rotate" onPointerDown={(e) => onHandleDown("rotate", e)} onPointerMove={onHandleMove} onPointerUp={onHandleUp} onPointerCancel={onHandleUp}>⟳</span>
+              <span className="h h-size" aria-label="Resize" onPointerDown={(e) => onHandleDown("size", e)} onPointerMove={onHandleMove} onPointerUp={onHandleUp} onPointerCancel={onHandleUp}>⤡</span>
+            </div>
+          )}
+          {big && <button className="big-close" onClick={() => setBig(false)} aria-label="Close big preview"><IClose size={18} /></button>}
         </div>
         <div className="ed-transport">
           <button className="play-btn" onClick={toggle} aria-label={playing ? "Pause" : "Play"}>{playing ? <span className="pause-ico" /> : <IPlay size={18} />}</button>
           <span className="time">{fmt(Math.min(t, dur))} / {fmt(dur)}</span>
+          <span className="ed-spacer" />
+          <button className="chip small-chip" aria-pressed={showCaption} onClick={() => setShowCaption((v) => !v)} title="Show the caption over the video, like on TikTok/Instagram">Caption</button>
+          {plan.format === "9:16" && <button className="chip small-chip" aria-pressed={showSafe} onClick={() => setShowSafe((v) => !v)} title="Show where the app's buttons cover the video">Safe zone</button>}
+          <button className="chip small-chip" aria-pressed={big} onClick={() => setBig((v) => !v)} aria-label={big ? "Smaller preview" : "Bigger preview"}>{big ? "Smaller" : "Bigger"}</button>
         </div>
         <Timeline plan={plan} t={Math.min(t, dur)} dur={dur} sel={sel} active={here?.c.id}
           onSeek={(x) => comp.current?.seek(x)}
           onText={(id) => { setSel(id); setTab("text"); }}
+          onTextTime={(id, start, end, first) => { if (first) history.current.push(plan); onChange({ ...plan, texts: plan.texts.map((x) => (x.id === id ? { ...x, start, end } : x)) }); }}
           onClip={() => setTab("clips")} />
       </div>
 
@@ -269,7 +371,13 @@ export default function Editor({ plan, onChange }: { plan: EditPlan; onChange: (
             </div>
             {selText ? (
               <div className="text-form">
-                <textarea value={selText.text} onChange={(e) => setText(selText.id, { text: e.target.value })} rows={2} aria-label="Text" />
+                <textarea ref={textRef} value={selText.text} onChange={(e) => setText(selText.id, { text: e.target.value })} rows={2} aria-label="Text" placeholder="Type your text (emojis welcome)" />
+                <div className="ed-tools">
+                  <button className="btn small ghost" onClick={() => duplicateText(selText.id)}>Duplicate</button>
+                  <button className="btn small ghost" onClick={() => setText(selText.id, { x: 0.5 })}>Centre</button>
+                  <button className="btn small ghost" onClick={() => setText(selText.id, { start: r1(Math.min(t, selText.end - 0.2)) })}>Starts here</button>
+                  <button className="btn small ghost" onClick={() => setText(selText.id, { end: r1(Math.max(t, selText.start + 0.2)) })}>Ends here</button>
+                </div>
                 <div className="field">Font
                   <FontPicker value={selText.font} onPick={(font) => setText(selText.id, { font })} />
                 </div>
@@ -286,7 +394,24 @@ export default function Editor({ plan, onChange }: { plan: EditPlan; onChange: (
                     {PINKS.map((c) => <button key={c} className="swatch" style={{ background: c }} aria-label={c} aria-pressed={selText.bg === c} onClick={() => setText(selText.id, { bg: c })} />)}
                   </div>
                 </div>
-                <label className="check"><input type="checkbox" checked={selText.outline} onChange={(e) => setText(selText.id, { outline: e.target.checked })} /> Outline</label>
+                <div className="ed-row">
+                  <label className="check"><input type="checkbox" checked={selText.outline} onChange={(e) => setText(selText.id, { outline: e.target.checked })} /> Outline</label>
+                  <label className="check"><input type="checkbox" checked={selText.shadow ?? (!selText.bg && !selText.outline)} onChange={(e) => setText(selText.id, { shadow: e.target.checked })} /> Shadow</label>
+                </div>
+                <div className="field">Alignment
+                  <div className="seg">
+                    {(["left", "center", "right"] as const).map((a) => (
+                      <button key={a} className="chip" aria-pressed={(selText.align || "center") === a} onClick={() => setText(selText.id, { align: a === "center" ? undefined : a })}>{a === "center" ? "Centre" : a[0].toUpperCase() + a.slice(1)}</button>
+                    ))}
+                  </div>
+                </div>
+                <label className="field">Rotation {selText.rotate || 0}° <input type="range" min={-45} max={45} value={selText.rotate || 0} onChange={(e) => setText(selText.id, { rotate: +e.target.value || undefined })} /></label>
+                <label className="field">Letter spacing <input type="range" min={-0.05} max={0.4} step={0.01} value={selText.spacing || 0} onChange={(e) => setText(selText.id, { spacing: +e.target.value || undefined })} /></label>
+                <label className="field">Opacity <input type="range" min={0.1} max={1} step={0.05} value={selText.opacity ?? 1} onChange={(e) => setText(selText.id, { opacity: +e.target.value >= 1 ? undefined : +e.target.value })} /></label>
+                <div className="ed-row">
+                  <label className="field-inline">Across <input type="range" min={0} max={1} step={0.01} value={selText.x} onChange={(e) => setText(selText.id, { x: +e.target.value })} /></label>
+                  <label className="field-inline">Down <input type="range" min={0} max={1} step={0.01} value={selText.y} onChange={(e) => setText(selText.id, { y: +e.target.value })} /></label>
+                </div>
                 <div className="ed-row">
                   <label className="field-inline">Appears <input type="number" step={0.1} min={0} max={dur} value={r1(selText.start)} onChange={(e) => setText(selText.id, { start: Math.max(0, +e.target.value) })} />s</label>
                   <label className="field-inline">Until <input type="number" step={0.1} min={0} max={dur} value={r1(selText.end)} onChange={(e) => setText(selText.id, { end: Math.min(dur, +e.target.value) })} />s</label>
@@ -296,8 +421,8 @@ export default function Editor({ plan, onChange }: { plan: EditPlan; onChange: (
                     <option value="none">None</option><option value="pop">Pop</option><option value="fade">Fade</option><option value="slide">Slide up</option>
                   </select>
                 </label>
-                <p className="hint">Drag text on the video to move it. On a phone, pinch it with two fingers to resize.</p>
-                <button className="btn danger small" onClick={() => { change({ ...plan, texts: plan.texts.filter((x) => x.id !== selText.id) }); setSel(null); }}>Delete text</button>
+                <p className="hint">On the video: drag text to move it, drag ⤡ to resize, ⟳ to rotate, × to delete, double-tap to retype. On the timeline: drag a text bar to change when it shows, or its ends to make it longer or shorter.</p>
+                <button className="btn danger small" onClick={() => removeText(selText.id)}>Delete text</button>
               </div>
             ) : <p className="hint">Add text, or tap text on the video to edit it.</p>}
           </div>
@@ -361,16 +486,19 @@ export default function Editor({ plan, onChange }: { plan: EditPlan; onChange: (
 }
 
 /** A strip of the clips (sized by length) with the text layers under it. Tap or drag to move the playhead. */
-function Timeline({ plan, t, dur, sel, active, onSeek, onText, onClip }: {
+function Timeline({ plan, t, dur, sel, active, onSeek, onText, onClip, onTextTime }: {
   plan: EditPlan; t: number; dur: number; sel: string | null; active?: string;
   onSeek: (t: number) => void; onText: (id: string) => void; onClip: () => void;
+  onTextTime: (id: string, start: number, end: number, first: boolean) => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const scrub = useRef(false);
+  const bar = useRef<null | { id: string; mode: "move" | "start" | "end"; x0: number; s0: number; e0: number; moved: boolean }>(null);
   const at = (e: React.PointerEvent) => {
     const r = ref.current!.getBoundingClientRect();
     return Math.max(0, Math.min(dur, ((e.clientX - r.left) / r.width) * dur));
   };
+  const perPx = () => dur / Math.max(1, ref.current!.getBoundingClientRect().width);
   // Put overlapping text bars on separate lanes.
   const lanes: number[] = [];
   const bars = [...plan.texts].sort((a, b) => a.start - b.start).map((x) => {
@@ -393,8 +521,35 @@ function Timeline({ plan, t, dur, sel, active, onSeek, onText, onClip }: {
       </div>
       <div className="tl-texts">
         {bars.map(({ x, lane }) => (
-          <button key={x.id} className={`tl-text${sel === x.id ? " on" : ""}`} style={{ left: pct(x.start), width: pct(Math.max(0.2, x.end - x.start)), top: `calc(${lane} * 20px)` }}
-            onPointerDown={(e) => { e.stopPropagation(); onText(x.id); onSeek(Math.min(x.end, x.start + 0.3)); }}>{x.text}</button>
+          <div key={x.id} role="button" tabIndex={0} className={`tl-text${sel === x.id ? " on" : ""}`} style={{ left: pct(x.start), width: pct(Math.max(0.2, x.end - x.start)), top: `calc(${lane} * 26px)` }}
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+              const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+              const edge = Math.min(14, r.width / 3);
+              const mode = e.clientX - r.left < edge ? "start" : r.right - e.clientX < edge ? "end" : "move";
+              bar.current = { id: x.id, mode, x0: e.clientX, s0: x.start, e0: x.end, moved: false };
+              onText(x.id);
+            }}
+            onPointerMove={(e) => {
+              const b = bar.current;
+              if (!b) return;
+              const d = (e.clientX - b.x0) * perPx();
+              if (!b.moved && Math.abs(e.clientX - b.x0) < 4) return;
+              const first = !b.moved;
+              b.moved = true;
+              const len = b.e0 - b.s0;
+              let s = b.s0, en = b.e0;
+              if (b.mode === "move") { s = Math.max(0, Math.min(dur - len, b.s0 + d)); en = s + len; }
+              if (b.mode === "start") s = Math.max(0, Math.min(b.e0 - 0.2, b.s0 + d));
+              if (b.mode === "end") en = Math.min(dur, Math.max(b.s0 + 0.2, b.e0 + d));
+              onTextTime(b.id, Math.round(s * 10) / 10, Math.round(en * 10) / 10, first);
+              onSeek(b.mode === "end" ? en - 0.05 : s + 0.05);
+            }}
+            onPointerUp={() => { if (bar.current && !bar.current.moved) onSeek(Math.min(x.end, x.start + 0.3)); bar.current = null; }}
+            onPointerCancel={() => { bar.current = null; }}>
+            <i className="tl-grip l" />{x.text}<i className="tl-grip r" />
+          </div>
         ))}
       </div>
       <div className="tl-head" style={{ left: pct(t) }} />

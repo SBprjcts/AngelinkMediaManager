@@ -107,6 +107,18 @@ export class Composer {
     if (!this.playing) this.seek(this.t);
   }
 
+  onBoxes?: () => void;
+  private boxKey = "";
+  /** Sets the preview's drawing resolution (fraction of full size) to suit how big it's shown. */
+  setPreviewScale(k: number) {
+    if (Math.abs(k - this.previewScale) < 0.04) return;
+    this.previewScale = k;
+    if (this.rendering) return;
+    this.sizeCanvas(k);
+    this.drewFrame = false;
+    this.draw();
+  }
+
   private sizeCanvas(k: number) {
     if (!this.plan) return;
     const [w, h] = FORMAT_SIZE[this.plan.format];
@@ -350,6 +362,10 @@ export class Composer {
     for (const tl of p?.texts || []) this.drawText(tl, W, H);
     ctx.restore();
     if (this.exporting) this.track?.requestFrame?.();
+    if (!this.rendering && this.onBoxes) {
+      const k = this.boxes.map((b) => `${b.id}:${Math.round(b.x)},${Math.round(b.y)},${Math.round(b.w)},${Math.round(b.h)}`).join("|");
+      if (k !== this.boxKey) { this.boxKey = k; this.onBoxes(); }
+    }
   }
 
   private loadingFrame(W: number, H: number) {
@@ -374,9 +390,13 @@ export class Composer {
     if (tl.anim === "slide") { dy = (1 - ease(into / 0.35)) * 60 * scale; alpha = ease(into / 0.35); }
     const outFade = Math.min(1, (tl.end - this.t) / 0.15);
     alpha *= Math.max(0, outFade);
+    alpha *= tl.opacity ?? 1;
     const size = tl.size * scale;
     ctx.font = `${f.weight} ${size}px ${cssFamily(f)}`;
-    ctx.textAlign = "center";
+    const c2 = ctx as CanvasRenderingContext2D & { letterSpacing?: string };
+    if ("letterSpacing" in c2) c2.letterSpacing = `${(tl.spacing || 0) * size}px`;
+    const align = tl.align || "center";
+    ctx.textAlign = align;
     ctx.textBaseline = "middle";
     const text = f.upper ? tl.text.toUpperCase() : tl.text;
     const maxW = W * 0.86;
@@ -395,29 +415,34 @@ export class Composer {
     const bh = lh * lines.length;
     const cx = tl.x * W, cy = tl.y * H + dy;
     this.boxes.push({ id: tl.id, x: cx - bw / 2 - size * 0.4, y: cy - bh / 2 - size * 0.3, w: bw + size * 0.8, h: bh + size * 0.6 });
+    const ax = align === "left" ? -bw / 2 : align === "right" ? bw / 2 : 0; // where each line is anchored
+    const lineLeft = (w: number) => (align === "left" ? -bw / 2 : align === "right" ? bw / 2 - w : -w / 2);
     ctx.save();
-    ctx.globalAlpha = alpha;
+    ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
     ctx.translate(cx, cy);
+    if (tl.rotate) ctx.rotate((tl.rotate * Math.PI) / 180);
     ctx.scale(k, k);
     if (tl.bg) {
       ctx.fillStyle = tl.bg;
       lines.forEach((_, n) => {
         const w = widths[n] + size * 0.6, h = lh + size * 0.12;
         const y = -bh / 2 + n * lh - size * 0.06;
-        roundRect(ctx, -w / 2, y, w, h, size * 0.22);
+        roundRect(ctx, lineLeft(widths[n]) - size * 0.3, y, w, h, size * 0.22);
         ctx.fill();
       });
     }
+    const autoShadow = tl.shadow ?? (!tl.bg && !tl.outline);
     lines.forEach((l, n) => {
       const y = -bh / 2 + lh * (n + 0.5);
       if (f.glow) { ctx.shadowColor = tl.color; ctx.shadowBlur = size * 0.45; }
-      else if (!tl.bg && !tl.outline) { ctx.shadowColor = "rgba(0,0,0,0.45)"; ctx.shadowBlur = size * 0.12; ctx.shadowOffsetY = size * 0.03; }
-      if (tl.outline) { ctx.lineJoin = "round"; ctx.lineWidth = size * 0.14; ctx.strokeStyle = isLight(tl.color) ? "#000" : "#fff"; ctx.strokeText(l, 0, y); }
+      else if (autoShadow) { ctx.shadowColor = "rgba(0,0,0,0.45)"; ctx.shadowBlur = size * 0.12; ctx.shadowOffsetY = size * 0.03; }
+      if (tl.outline) { ctx.lineJoin = "round"; ctx.lineWidth = size * 0.14; ctx.strokeStyle = isLight(tl.color) ? "#000" : "#fff"; ctx.strokeText(l, ax, y); }
       ctx.fillStyle = tl.color;
-      ctx.fillText(l, 0, y);
-      if (f.glow) { ctx.shadowBlur = size * 0.15; ctx.fillText(l, 0, y); }
+      ctx.fillText(l, ax, y);
+      if (f.glow) { ctx.shadowBlur = size * 0.15; ctx.fillText(l, ax, y); }
       ctx.shadowColor = "transparent"; ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
     });
+    if ("letterSpacing" in c2) c2.letterSpacing = "0px";
     ctx.restore();
   }
 

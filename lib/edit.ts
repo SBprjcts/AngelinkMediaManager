@@ -28,6 +28,11 @@ export type TextLayer = {
   start: number; // seconds on the final video
   end: number;
   anim: Anim;
+  rotate?: number; // degrees
+  align?: "left" | "center" | "right";
+  opacity?: number; // 0..1
+  spacing?: number; // letter spacing, in fractions of the font size
+  shadow?: boolean; // undefined = automatic (shadow when there's no box or outline)
 };
 
 export type EditPlan = {
@@ -107,6 +112,11 @@ export function normalizePlan(raw: Partial<EditPlan> & Record<string, unknown>, 
     start: clamp(num(t.start, 0), 0, total),
     end: clamp(num(t.end, total), 0.2, total),
     anim: (["none", "pop", "fade", "slide"] as Anim[]).includes(t.anim as Anim) ? (t.anim as Anim) : "pop",
+    ...(t.rotate ? { rotate: clamp(num(t.rotate, 0), -180, 180) } : {}),
+    ...(t.align === "left" || t.align === "right" ? { align: t.align } : {}),
+    ...(t.opacity != null && t.opacity < 1 ? { opacity: clamp(num(t.opacity, 1), 0.1, 1) } : {}),
+    ...(t.spacing ? { spacing: clamp(num(t.spacing, 0), -0.1, 0.5) } : {}),
+    ...(typeof t.shadow === "boolean" ? { shadow: t.shadow } : {}),
   })).filter((t) => t.text);
   const a = (raw.audio || {}) as Partial<EditPlan["audio"]>;
   const musicOk = a.musicFileId && known[a.musicFileId]?.kind === "audio";
