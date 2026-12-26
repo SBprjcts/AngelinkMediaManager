@@ -300,7 +300,7 @@ h1, h2, h3 { font-family: var(--display); color: var(--deep); margin: 0; letter-
 
 /* Editor adapts to the space it has */
 .edit-pane { container-type: inline-size; }
-@container (max-width: 820px) {
+@container (max-width: 620px) {
   .editor { grid-template-columns: 1fr; }
   .ed-canvas-wrap { max-height: 58dvh; }
 }
@@ -347,7 +347,7 @@ h1, h2, h3 { font-family: var(--display); color: var(--deep); margin: 0; letter-
 .font-opt[aria-pressed="true"] { background: var(--deep); color: #fff; box-shadow: none; }
 .back-chat { display: none; }
 
-@container (max-width: 820px) {
+@container (max-width: 620px) {
   .editor { grid-template-columns: 1fr; grid-template-rows: auto auto minmax(0, 1fr); grid-template-areas: "bar" "stage" "panel"; overflow: hidden; gap: 8px; padding: 8px 10px 0; }
   .ed-stage { gap: 4px; }
   .ed-canvas-wrap { max-height: 40dvh; }
@@ -398,14 +398,14 @@ h1, h2, h3 { font-family: var(--display); color: var(--deep); margin: 0; letter-
 .tl-text { height: 22px; font-size: 11px; line-height: 22px; padding: 0 10px; cursor: grab; touch-action: none; }
 .tl-grip { position: absolute; top: 4px; bottom: 4px; width: 3px; border-radius: 2px; background: currentColor; opacity: .45; }
 .tl-grip.l { left: 3px; } .tl-grip.r { right: 3px; }
-@container (max-width: 820px) {
+@container (max-width: 620px) {
   .ed-canvas-wrap { max-height: 46dvh; }
   .ed-toolbar .btn.small { padding: 6px 9px; }
 }
 .ed-stage.big .cap-overlay { font-size: 15px; }
 .ed-toolbar .btn, .time, .small-chip { white-space: nowrap; }
 .ed-transport { flex-wrap: nowrap; gap: 6px; }
-@container (max-width: 820px) { .wide-only { display: none; } .ed-toolbar { gap: 4px; } }
+@container (max-width: 620px) { .wide-only { display: none; } .ed-toolbar { gap: 4px; } }
 /* Saved edits list */
 .edit-list { flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 14px 16px calc(20px + env(safe-area-inset-bottom)); display: flex; flex-direction: column; gap: 10px; }
 .edit-list-head { display: flex; align-items: center; gap: 8px; }
@@ -417,3 +417,23 @@ h1, h2, h3 { font-family: var(--display); color: var(--deep); margin: 0; letter-
 .ec-del:hover { color: var(--danger); background: #fde8ea; }
 .edit-list .edit-cards { gap: 8px; }
 .edit-list .ec-thumb { width: 54px; height: 72px; }
+/* Narrow editor: the preview shrinks to fit so the editing panel always has room */
+.tl { overflow-x: clip; overflow-y: visible; padding-top: 8px; }
+.tl-text { box-sizing: border-box; max-width: 100%; }
+.editor { overflow-x: hidden; }
+/* Side by side when there's width: preview on the left fills the height, panel scrolls on the right */
+@container (min-width: 621px) {
+  .editor { grid-template-columns: minmax(240px, 42%) 1fr; grid-template-rows: auto minmax(0, 1fr); grid-template-areas: "bar bar" "stage panel"; overflow: hidden; }
+  .ed-stage { min-height: 0; display: flex; flex-direction: column; }
+  .ed-stage > .ed-canvas-wrap { flex: 1 1 0; min-height: 160px; height: auto; max-height: none !important; width: auto; max-width: 100%; align-self: center; }
+  .ed-panel { overflow-y: auto; min-height: 0; padding-right: 4px; }
+  .ed-tabs { position: sticky; top: 0; z-index: 2; background: var(--white); padding: 4px 0 6px; }
+  .ed-transport { flex-wrap: wrap; }
+}
+@container (max-width: 620px) {
+  .editor { grid-template-rows: auto minmax(0, 1fr) minmax(220px, 40%); }
+  .ed-stage { min-height: 0; display: flex; flex-direction: column; }
+  .ed-stage > .ed-canvas-wrap { flex: 1 1 0; min-height: 140px; height: auto; max-height: none; width: auto; max-width: 100%; align-self: center; flex-shrink: 1; }
+  .ed-panel { border-top: 2px solid var(--petal); padding-top: 4px; }
+}
+@container (max-width: 620px) and (min-height: 0) {}

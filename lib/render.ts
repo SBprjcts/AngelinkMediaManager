@@ -379,7 +379,7 @@ export class Composer {
   }
 
   private drawText(tl: TextLayer, W: number, H: number) {
-    if (this.t < tl.start || this.t > tl.end) return;
+    if (this.t < tl.start || this.t >= tl.end) return;
     const { ctx } = this;
     const f = fontByKey(tl.font);
     const scale = W / 1080;
