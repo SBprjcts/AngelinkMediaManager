@@ -460,3 +460,21 @@ h1, h2, h3 { font-family: var(--display); color: var(--deep); margin: 0; letter-
   @container (max-width: 620px) { .editor { grid-template-rows: auto minmax(0, 1fr) minmax(190px, 36%); } }
 }
 .ed-stage { overflow: hidden; }
+
+/* Edit save bar */
+.editor { grid-template-areas: "bar bar" "save save" "stage panel"; grid-template-rows: auto auto minmax(0, 1fr); }
+.ed-savebar { grid-area: save; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; }
+.save-state { font-weight: 700; color: var(--soft); white-space: nowrap; }
+.save-state.dirty { color: var(--deep); }
+.save-state.dirty::before { content: "●"; margin-right: 5px; color: var(--pink); }
+.danger-text { color: var(--danger); }
+@container (min-width: 621px) {
+  .editor { grid-template-areas: "bar bar" "save save" "stage panel"; grid-template-rows: auto auto minmax(0, 1fr); }
+}
+@container (max-width: 620px) {
+  .editor { grid-template-areas: "bar" "save" "stage" "panel"; grid-template-rows: auto auto minmax(0, 1fr) minmax(220px, 40%); }
+  .ed-savebar .check { font-size: 13px; }
+}
+@media (max-height: 760px) {
+  @container (max-width: 620px) { .editor { grid-template-rows: auto auto minmax(0, 1fr) minmax(190px, 36%); } }
+}

@@ -20,7 +20,11 @@ const SUGGESTIONS = [
 export default function Studio() {
   const [messages, setMessages] = useState<Msg[]>([]);
   const [edits, setEdits] = useState<EditPlan[]>([]);
-  const [openId, setOpenId] = useState<string | null>(null);
+  const [openId, setOpenIdRaw] = useState<string | null>(null);
+  // The edit being worked on is a draft: changes are kept here until saved (or saved straight away with Auto-save).
+  const [draft, setDraft] = useState<EditPlan | null>(null);
+  const [autoSave, setAutoSave] = useState(false);
+  const [leaving, setLeaving] = useState<null | (() => void)>(null);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<{ steps: string[]; made: string[]; started: number } | null>(null);
@@ -31,6 +35,7 @@ export default function Studio() {
   const [chatHidden, setChatHidden] = useState(false); // computer: give the editor the whole width
   // Opening an edit on a smaller computer screen tucks the chat away so the editor has room.
   const openEdit = (id: string) => {
+    if (id !== openId && dirtyRef.current) { setLeaving(() => () => openEdit(id)); return; }
     setOpenId(id);
     setMobileTab("edit");
     if (window.innerWidth > 860 && window.innerWidth < 1500) setChatHidden(true);
@@ -156,7 +161,7 @@ export default function Studio() {
         setEdits(j.edits);
         if (j.done) {
           setMessages((m) => [...m, { role: "assistant", text: j.reply, edits: changed }]);
-          if (changed.length === 1) setOpenId(changed[0]);
+          if (changed.length === 1 && !dirtyRef.current) setOpenIdRaw(changed[0]);
           return;
         }
         for (const e of j.created || []) changed.push(e.id);
@@ -177,13 +182,50 @@ export default function Studio() {
     }
   }
 
-  const open = edits.find((e) => e.id === openId) || null;
+  const committed = edits.find((e) => e.id === openId) || null;
+  const dirty = !!(draft && committed && draft.id === committed.id && JSON.stringify(draft) !== JSON.stringify(committed));
+  const dirtyRef = useRef(false);
+  dirtyRef.current = dirty;
+  const open = draft && draft.id === openId ? draft : committed;
+  // Keep the draft in step with the saved edit whenever there are no unsaved changes (e.g. the AI updated it).
+  useEffect(() => {
+    if (!committed) { setDraft(null); return; }
+    setDraft((d) => (d && d.id === committed.id && JSON.stringify(d) !== JSON.stringify(committed) && dirtyRef.current ? d : committed));
+  }, [committed]); // eslint-disable-line react-hooks/exhaustive-deps
+  const saveDraft = () => { if (draft) setEdits((list) => list.map((e) => (e.id === draft.id ? draft : e))); };
+  const setOpenId = (id: string | null) => {
+    if (id !== openId && dirtyRef.current) { setLeaving(() => () => { setOpenIdRaw(id); }); return; }
+    setOpenIdRaw(id);
+  };
+  // Warn before closing the tab, or following a link away, with unsaved changes.
+  useEffect(() => {
+    const before = (e: BeforeUnloadEvent) => { if (dirtyRef.current) { e.preventDefault(); e.returnValue = ""; } };
+    const click = (e: MouseEvent) => {
+      const a = (e.target as HTMLElement)?.closest?.("a[href]") as HTMLAnchorElement | null;
+      if (!a || !dirtyRef.current || a.target === "_blank") return;
+      e.preventDefault();
+      e.stopPropagation();
+      setLeaving(() => () => { window.location.href = a.href; });
+    };
+    window.addEventListener("beforeunload", before);
+    document.addEventListener("click", click, true);
+    try { setAutoSave(localStorage.getItem("amm-autosave") === "1"); } catch {}
+    return () => { window.removeEventListener("beforeunload", before); document.removeEventListener("click", click, true); };
+  }, []);
   const deleteEdit = (e: EditPlan) => {
     if (!confirm(`Delete “${e.title}” from Studio? Videos already saved to the Drive stay there.`)) return;
     setEdits((l) => l.filter((x) => x.id !== e.id));
-    if (openId === e.id) setOpenId(null);
+    if (openId === e.id) { setDraft(null); setOpenIdRaw(null); }
   };
-  const updateEdit = (p: EditPlan) => setEdits((list) => list.map((e) => (e.id === p.id ? p : e)));
+  const updateEdit = (p: EditPlan, opts?: { silent?: boolean }) => {
+    setDraft(p);
+    if (autoSave || (opts?.silent && !dirtyRef.current)) setEdits((list) => list.map((e) => (e.id === p.id ? p : e)));
+  };
+  const toggleAutoSave = (on: boolean) => {
+    setAutoSave(on);
+    try { localStorage.setItem("amm-autosave", on ? "1" : "0"); } catch {}
+    if (on) saveDraft();
+  };
 
   return (
     <div className={`studio${chatHidden ? " chat-hidden" : ""}`}>
@@ -287,7 +329,8 @@ export default function Studio() {
               <button className="icon-btn" aria-label="All edits" title="All edits" onClick={() => setOpenId(null)}><IList size={18} /></button>
               <button className="icon-btn" aria-label="Delete this edit" title="Delete this edit" onClick={() => deleteEdit(open)}><ITrash size={18} /></button>
             </div>
-            <Editor key={open.id} plan={open} onChange={updateEdit} />
+            <Editor key={open.id} plan={open} onChange={updateEdit} dirty={dirty} autoSave={autoSave} onSaveEdit={saveDraft} onAutoSave={toggleAutoSave}
+              onRevert={() => committed && setDraft(committed)} />
           </>
         ) : (
           edits.length ? (
@@ -296,7 +339,7 @@ export default function Studio() {
                 <button className="chip back-chat" onClick={() => setMobileTab("chat")} aria-label="Back to chat">‹ Chat</button>
                 <h2>Your edits <small>{edits.length}</small></h2>
                 {chatHidden && <button className="chip desk-only" onClick={() => setChatHidden(false)}>Show chat</button>}
-                <button className="btn small ghost" onClick={() => { if (confirm(`Delete all ${edits.length} edits from Studio? Videos already saved to the Drive stay there.`)) { setEdits([]); setOpenId(null); } }}>Delete all</button>
+                <button className="btn small ghost" onClick={() => { if (confirm(`Delete all ${edits.length} edits from Studio? Videos already saved to the Drive stay there.`)) { setEdits([]); setDraft(null); setOpenIdRaw(null); } }}>Delete all</button>
               </div>
               <p className="hint">Newest first. Tap one to preview and tweak it. Studio keeps your 30 most recent edits on this device.</p>
               <div className="edit-cards">
@@ -311,6 +354,19 @@ export default function Studio() {
           )
         )}
       </section>
+      {leaving && (
+        <div className="dialog-back" onClick={() => setLeaving(null)}>
+          <div className="dialog" role="dialog" aria-modal="true" aria-label="Unsaved changes" onClick={(e) => e.stopPropagation()}>
+            <h2>Save your changes?</h2>
+            <p>You changed “{draft?.title}”. Save the changes before leaving, or leave without saving to go back to how it was.</p>
+            <div className="row">
+              <button className="btn ghost" onClick={() => setLeaving(null)}>Keep editing</button>
+              <button className="btn ghost danger-text" onClick={() => { const go = leaving; setDraft(committed); dirtyRef.current = false; setLeaving(null); go(); }}>Leave without saving</button>
+              <button className="btn" onClick={() => { const go = leaving; saveDraft(); dirtyRef.current = false; setLeaving(null); go(); }}>Save and leave</button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

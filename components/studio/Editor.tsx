@@ -10,7 +10,10 @@ import { IPlay, IPlus, IClose } from "../icons";
 const fmt = (s: number) => `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, "0")}`;
 const r1 = (n: number) => Math.round(n * 10) / 10;
 
-export default function Editor({ plan, onChange }: { plan: EditPlan; onChange: (p: EditPlan) => void }) {
+export default function Editor({ plan, onChange, dirty, autoSave, onSaveEdit, onAutoSave, onRevert }: {
+  plan: EditPlan; onChange: (p: EditPlan, opts?: { silent?: boolean }) => void;
+  dirty?: boolean; autoSave?: boolean; onSaveEdit?: () => void; onAutoSave?: (on: boolean) => void; onRevert?: () => void;
+}) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const comp = useRef<Composer | null>(null);
   const [t, setT] = useState(0);
@@ -62,7 +65,7 @@ export default function Editor({ plan, onChange }: { plan: EditPlan; onChange: (
       const end = Math.max(0.3, d);
       return { ...c, start: Math.min(c.start, end - 0.3), end };
     });
-    if (fixed.some((c, i) => c !== plan.clips[i])) onChange({ ...plan, clips: fixed });
+    if (fixed.some((c, i) => c !== plan.clips[i])) onChange({ ...plan, clips: fixed }, { silent: true }); // a correction, not a user change
   }, [durations]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Draw the preview at a resolution that matches how big it is on screen (sharp text, light on phones).
@@ -84,6 +87,7 @@ export default function Editor({ plan, onChange }: { plan: EditPlan; onChange: (
       if ((e.metaKey || e.ctrlKey) && e.key === "z") { e.preventDefault(); e.shiftKey ? redo() : undo(); }
       if (e.key === " ") { e.preventDefault(); toggle(); }
       if (e.key === "Escape") setBig(false);
+      if ((e.metaKey || e.ctrlKey) && e.key === "s") { e.preventDefault(); onSaveEdit?.(); }
       if ((e.key === "Delete" || e.key === "Backspace") && sel) { e.preventDefault(); removeText(sel); }
     };
     window.addEventListener("keydown", k);
@@ -257,7 +261,14 @@ export default function Editor({ plan, onChange }: { plan: EditPlan; onChange: (
         <button className="btn small ghost" onClick={addText}><IPlus size={14} />Text</button>
         <span className="ed-spacer" />
         <button className="btn small ghost save-btn" onClick={() => setSaving("device")}>Download</button>
-        <button className="btn small save-btn" onClick={() => setSaving("drive")}>Save<span className="wide-only"> to Drive</span></button>
+        <button className="btn small ghost save-btn" onClick={() => setSaving("drive")}><span className="wide-only">Save </span>to Drive</button>
+      </div>
+      <div className="ed-savebar">
+        <label className="check"><input type="checkbox" checked={!!autoSave} onChange={(e) => onAutoSave?.(e.target.checked)} /> Auto-save</label>
+        <span className={`save-state${dirty ? " dirty" : ""}`}>{dirty ? "Unsaved changes" : "All changes saved"}</span>
+        <span className="ed-spacer" />
+        {dirty && <button className="btn small ghost" onClick={onRevert}>Discard</button>}
+        <button className="btn small" onClick={onSaveEdit} disabled={!dirty}>Save changes</button>
       </div>
       <div className={`ed-stage${big ? " big" : ""}`}>
         <div className="ed-canvas-wrap" ref={wrapRef} style={{ aspectRatio: `${W} / ${H}` }}>
