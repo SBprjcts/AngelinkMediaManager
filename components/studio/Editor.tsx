@@ -521,7 +521,7 @@ function Timeline({ plan, t, dur, sel, active, onSeek, onText, onClip, onTextTim
       </div>
       <div className="tl-texts">
         {bars.map(({ x, lane }) => (
-          <div key={x.id} role="button" tabIndex={0} className={`tl-text${sel === x.id ? " on" : ""}`} style={{ left: pct(x.start), width: pct(Math.max(0.2, x.end - x.start)), top: `calc(${lane} * 26px)` }}
+          <div key={x.id} role="button" tabIndex={0} className={`tl-text${sel === x.id ? " on" : ""}`} style={{ left: pct(x.start), width: pct(Math.max(0.2, x.end - x.start)), top: `calc(${lane} * var(--lane, 26px))` }}
             onPointerDown={(e) => {
               e.stopPropagation();
               (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);

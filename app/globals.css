@@ -437,3 +437,26 @@ h1, h2, h3 { font-family: var(--display); color: var(--deep); margin: 0; letter-
   .ed-panel { border-top: 2px solid var(--petal); padding-top: 4px; }
 }
 @container (max-width: 620px) and (min-height: 0) {}
+
+/* Chat can be tucked away on computers so the editor gets the full width */
+.desk-only { white-space: nowrap; flex: none; }
+@media (min-width: 861px) {
+  .studio.chat-hidden { grid-template-columns: 1fr; }
+  .studio.chat-hidden .chat-pane { display: none; }
+}
+@media (max-width: 860px) { .desk-only { display: none !important; } }
+.tl-texts { height: calc(var(--lanes) * var(--lane, 26px)); }
+/* Short screens: tighter timeline and a bit less panel so nothing overlaps */
+@media (max-height: 760px) {
+  .editor { --lane: 21px; }
+  .tl-clips { height: 30px; }
+  .tl-text { height: 18px; line-height: 18px; font-size: 10px; }
+  .ed-transport .play-btn { width: 32px; height: 32px; }
+}
+@container (max-width: 620px) {
+  .ed-stage > .ed-canvas-wrap { min-height: 90px; }
+}
+@media (max-height: 760px) {
+  @container (max-width: 620px) { .editor { grid-template-rows: auto minmax(0, 1fr) minmax(190px, 36%); } }
+}
+.ed-stage { overflow: hidden; }

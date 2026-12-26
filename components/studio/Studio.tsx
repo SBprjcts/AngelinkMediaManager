@@ -28,6 +28,13 @@ export default function Studio() {
   const [cat, setCat] = useState<CatStatus>(null);
   const [learning, setLearning] = useState<{ done: number; total: number; note?: string } | null>(null);
   const [mobileTab, setMobileTab] = useState<"chat" | "edit">("chat");
+  const [chatHidden, setChatHidden] = useState(false); // computer: give the editor the whole width
+  // Opening an edit on a smaller computer screen tucks the chat away so the editor has room.
+  const openEdit = (id: string) => {
+    setOpenId(id);
+    setMobileTab("edit");
+    if (window.innerWidth > 860 && window.innerWidth < 1500) setChatHidden(true);
+  };
   const endRef = useRef<HTMLDivElement>(null);
   const loaded = useRef(false);
 
@@ -179,7 +186,7 @@ export default function Studio() {
   const updateEdit = (p: EditPlan) => setEdits((list) => list.map((e) => (e.id === p.id ? p : e)));
 
   return (
-    <div className="studio">
+    <div className={`studio${chatHidden ? " chat-hidden" : ""}`}>
       <div className="studio-tabs">
         <button className="chip" aria-pressed={mobileTab === "chat"} onClick={() => setMobileTab("chat")}>Chat</button>
         <button className="chip" aria-pressed={mobileTab === "edit"} onClick={() => setMobileTab("edit")}>{open ? "Editor" : `Edits${edits.length ? ` (${edits.length})` : ""}`}</button>
@@ -226,7 +233,7 @@ export default function Studio() {
                   {m.edits.map((id) => {
                     const e = edits.find((x) => x.id === id);
                     if (!e) return null;
-                    return <EditCard key={id} e={e} active={openId === id} onOpen={() => { setOpenId(id); setMobileTab("edit"); }} onDelete={() => deleteEdit(e)} />;
+                    return <EditCard key={id} e={e} active={openId === id} onOpen={() => openEdit(id)} onDelete={() => deleteEdit(e)} />;
                   })}
                 </div>
               ) : null}
@@ -246,7 +253,7 @@ export default function Studio() {
                 </ol>
                 {progress.made.length > 0 && (
                   <div className="edit-cards">
-                    {edits.filter((e) => progress.made.includes(e.title)).map((e) => <EditCard key={e.id} e={e} onOpen={() => { setOpenId(e.id); setMobileTab("edit"); }} />)}
+                    {edits.filter((e) => progress.made.includes(e.title)).map((e) => <EditCard key={e.id} e={e} onOpen={() => openEdit(e.id)} />)}
                   </div>
                 )}
               </div>
@@ -276,6 +283,7 @@ export default function Studio() {
               <select value={open.id} onChange={(e) => setOpenId(e.target.value)} aria-label="Choose an edit">
                 {edits.map((e) => <option key={e.id} value={e.id}>{e.title}</option>)}
               </select>
+              <button className="chip desk-only" onClick={() => setChatHidden((v) => !v)}>{chatHidden ? "Show chat" : "Hide chat"}</button>
               <button className="icon-btn" aria-label="All edits" title="All edits" onClick={() => setOpenId(null)}><IList size={18} /></button>
               <button className="icon-btn" aria-label="Delete this edit" title="Delete this edit" onClick={() => deleteEdit(open)}><ITrash size={18} /></button>
             </div>
@@ -287,11 +295,12 @@ export default function Studio() {
               <div className="edit-list-head">
                 <button className="chip back-chat" onClick={() => setMobileTab("chat")} aria-label="Back to chat">‹ Chat</button>
                 <h2>Your edits <small>{edits.length}</small></h2>
+                {chatHidden && <button className="chip desk-only" onClick={() => setChatHidden(false)}>Show chat</button>}
                 <button className="btn small ghost" onClick={() => { if (confirm(`Delete all ${edits.length} edits from Studio? Videos already saved to the Drive stay there.`)) { setEdits([]); setOpenId(null); } }}>Delete all</button>
               </div>
               <p className="hint">Newest first. Tap one to preview and tweak it. Studio keeps your 30 most recent edits on this device.</p>
               <div className="edit-cards">
-                {[...edits].reverse().map((e) => <EditCard key={e.id} e={e} onOpen={() => { setOpenId(e.id); setMobileTab("edit"); }} onDelete={() => deleteEdit(e)} />)}
+                {[...edits].reverse().map((e) => <EditCard key={e.id} e={e} onOpen={() => openEdit(e.id)} onDelete={() => deleteEdit(e)} />)}
               </div>
             </div>
           ) : (
