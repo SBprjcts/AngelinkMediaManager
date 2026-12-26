@@ -24,3 +24,5 @@ export const IPlay = ({ size }: P) => <svg {...base(size)} fill="currentColor" s
 export const IChevron = ({ size }: P) => <svg {...base(size)}><path d="M9 6l6 6-6 6" /></svg>;
 export const IRefresh = ({ size }: P) => <svg {...base(size)}><path d="M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6" /></svg>;
 export const ILogout = ({ size }: P) => <svg {...base(size)}><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 17l-5-5 5-5M5 12h11" /></svg>;
+export const ITrash = ({ size }: P) => <svg {...base(size)}><path d="M4 7h16M9 7V4.5h6V7M6.5 7l1 13h9l1-13M10 11v5M14 11v5" /></svg>;
+export const IList = ({ size }: P) => <svg {...base(size)}><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01" /></svg>;

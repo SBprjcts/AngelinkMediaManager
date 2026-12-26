@@ -4,7 +4,7 @@ import type { EditPlan } from "@/lib/edit";
 import { planDuration } from "@/lib/edit";
 import { sampleFrames } from "@/lib/render";
 import Editor from "./Editor";
-import { ISpark, IVideo, IClose, IRefresh } from "../icons";
+import { ISpark, IVideo, IClose, IRefresh, ITrash, IList } from "../icons";
 
 type Msg = { role: "user" | "assistant"; text: string; edits?: string[]; error?: boolean };
 type CatStatus = { total: number; described: number; pending: { id: string; kind: string; name: string; raw?: boolean }[] } | null;
@@ -171,13 +171,18 @@ export default function Studio() {
   }
 
   const open = edits.find((e) => e.id === openId) || null;
+  const deleteEdit = (e: EditPlan) => {
+    if (!confirm(`Delete “${e.title}” from Studio? Videos already saved to the Drive stay there.`)) return;
+    setEdits((l) => l.filter((x) => x.id !== e.id));
+    if (openId === e.id) setOpenId(null);
+  };
   const updateEdit = (p: EditPlan) => setEdits((list) => list.map((e) => (e.id === p.id ? p : e)));
 
   return (
     <div className="studio">
       <div className="studio-tabs">
         <button className="chip" aria-pressed={mobileTab === "chat"} onClick={() => setMobileTab("chat")}>Chat</button>
-        <button className="chip" aria-pressed={mobileTab === "edit"} onClick={() => setMobileTab("edit")} disabled={!open}>Editor</button>
+        <button className="chip" aria-pressed={mobileTab === "edit"} onClick={() => setMobileTab("edit")}>{open ? "Editor" : `Edits${edits.length ? ` (${edits.length})` : ""}`}</button>
       </div>
 
       <section className={`chat-pane${mobileTab === "chat" ? " show" : ""}`} aria-label="AI chat">
@@ -221,7 +226,7 @@ export default function Studio() {
                   {m.edits.map((id) => {
                     const e = edits.find((x) => x.id === id);
                     if (!e) return null;
-                    return <EditCard key={id} e={e} active={openId === id} onOpen={() => { setOpenId(id); setMobileTab("edit"); }} />;
+                    return <EditCard key={id} e={e} active={openId === id} onOpen={() => { setOpenId(id); setMobileTab("edit"); }} onDelete={() => deleteEdit(e)} />;
                   })}
                 </div>
               ) : null}
@@ -271,31 +276,48 @@ export default function Studio() {
               <select value={open.id} onChange={(e) => setOpenId(e.target.value)} aria-label="Choose an edit">
                 {edits.map((e) => <option key={e.id} value={e.id}>{e.title}</option>)}
               </select>
-              <button className="icon-btn" aria-label="Remove this edit" title="Remove this edit" onClick={() => { if (confirm(`Remove “${open.title}” from Studio? Nothing in the Drive changes.`)) { setEdits((l) => l.filter((x) => x.id !== open.id)); setOpenId(null); setMobileTab("chat"); } }}><IClose size={18} /></button>
+              <button className="icon-btn" aria-label="All edits" title="All edits" onClick={() => setOpenId(null)}><IList size={18} /></button>
+              <button className="icon-btn" aria-label="Delete this edit" title="Delete this edit" onClick={() => deleteEdit(open)}><ITrash size={18} /></button>
             </div>
             <Editor key={open.id} plan={open} onChange={updateEdit} />
           </>
         ) : (
-          <div className="edit-empty">
-            <IVideo size={30} />
-            <p>{edits.length ? "Pick an edit to preview and tweak it." : "Videos the AI makes show up here, ready to preview, tweak and save."}</p>
-            {edits.length > 0 && <div className="edit-cards">{edits.map((e) => <EditCard key={e.id} e={e} onOpen={() => { setOpenId(e.id); setMobileTab("edit"); }} />)}</div>}
-          </div>
+          edits.length ? (
+            <div className="edit-list">
+              <div className="edit-list-head">
+                <button className="chip back-chat" onClick={() => setMobileTab("chat")} aria-label="Back to chat">‹ Chat</button>
+                <h2>Your edits <small>{edits.length}</small></h2>
+                <button className="btn small ghost" onClick={() => { if (confirm(`Delete all ${edits.length} edits from Studio? Videos already saved to the Drive stay there.`)) { setEdits([]); setOpenId(null); } }}>Delete all</button>
+              </div>
+              <p className="hint">Newest first. Tap one to preview and tweak it. Studio keeps your 30 most recent edits on this device.</p>
+              <div className="edit-cards">
+                {[...edits].reverse().map((e) => <EditCard key={e.id} e={e} onOpen={() => { setOpenId(e.id); setMobileTab("edit"); }} onDelete={() => deleteEdit(e)} />)}
+              </div>
+            </div>
+          ) : (
+            <div className="edit-empty">
+              <IVideo size={30} />
+              <p>Videos the AI makes show up here, ready to preview, tweak and save.</p>
+            </div>
+          )
         )}
       </section>
     </div>
   );
 }
 
-function EditCard({ e, onOpen, active }: { e: EditPlan; onOpen: () => void; active?: boolean }) {
+function EditCard({ e, onOpen, active, onDelete }: { e: EditPlan; onOpen: () => void; active?: boolean; onDelete?: () => void }) {
   const first = e.clips[0];
   return (
-    <button className={`edit-card${active ? " on" : ""}`} onClick={onOpen}>
-      <span className="ec-thumb">{first && <img src={`/api/drive/file/${first.fileId}/thumb?s=240`} alt="" loading="lazy" />}</span>
-      <span className="ec-meta">
-        <strong>{e.title}</strong>
-        <small>{e.platform === "tiktok" ? "TikTok" : e.platform === "instagram" ? "Instagram" : "Video"} · {e.format} · {Math.round(planDuration(e))}s · {e.clips.length} clips</small>
-      </span>
-    </button>
+    <div className={`edit-card${active ? " on" : ""}`}>
+      <button className="ec-open" onClick={onOpen}>
+        <span className="ec-thumb">{first && <img src={`/api/drive/file/${first.fileId}/thumb?s=240`} alt="" loading="lazy" />}</span>
+        <span className="ec-meta">
+          <strong>{e.title}</strong>
+          <small>{e.platform === "tiktok" ? "TikTok" : e.platform === "instagram" ? "Instagram" : "Video"} · {e.format} · {Math.round(planDuration(e))}s · {e.clips.length} clips</small>
+        </span>
+      </button>
+      {onDelete && <button className="icon-btn ec-del" aria-label={`Delete ${e.title}`} title="Delete" onClick={onDelete}><ITrash size={17} /></button>}
+    </div>
   );
 }
