@@ -25,6 +25,8 @@ export default function Studio() {
   const [draft, setDraft] = useState<EditPlan | null>(null);
   const [autoSave, setAutoSave] = useState(false);
   const [leaving, setLeaving] = useState<null | (() => void)>(null);
+  // In-app "Are you sure?" box (the browser's own pop-up can be blocked or easy to miss).
+  const [ask, setAsk] = useState<null | { title: string; body: string; yes: string; onYes: () => void }>(null);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<{ steps: string[]; made: string[]; started: number } | null>(null);
@@ -213,9 +215,15 @@ export default function Studio() {
     return () => { window.removeEventListener("beforeunload", before); document.removeEventListener("click", click, true); };
   }, []);
   const deleteEdit = (e: EditPlan) => {
-    if (!confirm(`Delete “${e.title}” from Studio? Videos already saved to the Drive stay there.`)) return;
-    setEdits((l) => l.filter((x) => x.id !== e.id));
-    if (openId === e.id) { setDraft(null); setOpenIdRaw(null); }
+    setAsk({
+      title: `Delete “${e.title}”?`,
+      body: "Are you sure? This removes the edit from Studio and can't be undone. Videos already saved to the Drive stay there.",
+      yes: "Delete edit",
+      onYes: () => {
+        setEdits((l) => l.filter((x) => x.id !== e.id));
+        if (openId === e.id) { dirtyRef.current = false; setDraft(null); setOpenIdRaw(null); }
+      },
+    });
   };
   const updateEdit = (p: EditPlan, opts?: { silent?: boolean }) => {
     setDraft(p);
@@ -250,7 +258,7 @@ export default function Studio() {
             </div>
           )}
           {messages.length > 0 && (
-            <button className="btn small ghost" onClick={() => { if (confirm("Clear this conversation? Your edits stay.")) setMessages([]); }}>New chat</button>
+            <button className="btn small ghost" onClick={() => setAsk({ title: "Start a new chat?", body: "This clears the conversation. Your edits stay.", yes: "Clear chat", onYes: () => setMessages([]) })}>New chat</button>
           )}
         </div>
 
@@ -339,7 +347,7 @@ export default function Studio() {
                 <button className="chip back-chat" onClick={() => setMobileTab("chat")} aria-label="Back to chat">‹ Chat</button>
                 <h2>Your edits <small>{edits.length}</small></h2>
                 {chatHidden && <button className="chip desk-only" onClick={() => setChatHidden(false)}>Show chat</button>}
-                <button className="btn small ghost" onClick={() => { if (confirm(`Delete all ${edits.length} edits from Studio? Videos already saved to the Drive stay there.`)) { setEdits([]); setDraft(null); setOpenIdRaw(null); } }}>Delete all</button>
+                <button className="btn small ghost" onClick={() => setAsk({ title: `Delete all ${edits.length} edits?`, body: "Are you sure? Every edit is removed from Studio and this can't be undone. Videos already saved to the Drive stay there.", yes: "Delete all", onYes: () => { dirtyRef.current = false; setEdits([]); setDraft(null); setOpenIdRaw(null); } })}>Delete all</button>
               </div>
               <p className="hint">Newest first. Tap one to preview and tweak it. Studio keeps your 30 most recent edits on this device.</p>
               <div className="edit-cards">
@@ -354,6 +362,18 @@ export default function Studio() {
           )
         )}
       </section>
+      {ask && (
+        <div className="dialog-back" onClick={() => setAsk(null)}>
+          <div className="dialog" role="alertdialog" aria-modal="true" aria-label={ask.title} onClick={(e) => e.stopPropagation()}>
+            <h2>{ask.title}</h2>
+            <p>{ask.body}</p>
+            <div className="row">
+              <button className="btn ghost" autoFocus onClick={() => setAsk(null)}>Cancel</button>
+              <button className="btn danger solid" onClick={() => { const f = ask.onYes; setAsk(null); f(); }}>{ask.yes}</button>
+            </div>
+          </div>
+        </div>
+      )}
       {leaving && (
         <div className="dialog-back" onClick={() => setLeaving(null)}>
           <div className="dialog" role="dialog" aria-modal="true" aria-label="Unsaved changes" onClick={(e) => e.stopPropagation()}>

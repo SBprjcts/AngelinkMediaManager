@@ -478,3 +478,4 @@ h1, h2, h3 { font-family: var(--display); color: var(--deep); margin: 0; letter-
 @media (max-height: 760px) {
   @container (max-width: 620px) { .editor { grid-template-rows: auto auto minmax(0, 1fr) minmax(190px, 36%); } }
 }
+.btn.danger.solid { background: var(--danger); color: #fff; box-shadow: none; }
